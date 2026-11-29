@@ -55,7 +55,7 @@ Tool definitions can include `title`, `icons`, `outputSchema`, and annotations w
 
 `serve` checks every tool's `inputSchema` before reading stdio. It rejects unsupported keywords, arrays without an `items` schema, malformed `oneOf` (use 1 to 16 schema objects as the sole keyword), and object schemas that omit both `properties` and `additionalProperties`. Use a supported `type` (or an array of supported types) for every schema other than `{}` and standalone `oneOf`. Keyword values must have the expected shape, including valid regular expression strings, finite numeric bounds, and non-negative integer counts. Startup errors identify the tool, schema location and correction. Use `schemaError(schema)` to check a tool table before startup. It returns the first diagnostic or `undefined`.
 
-An object with `properties` and no `additionalProperties` accepts only declared keys. Use `additionalProperties: false` to express this explicitly, a schema to validate extra values, or `additionalProperties: true` (equivalent to `{}`) to accept extra values subject to empty-schema safety checks.
+An object with `properties` and no `additionalProperties` accepts only declared keys. Unknown argument errors name the rejected key and list accepted keys at that object level in schema order. The list shows up to 12 names and 512 UTF-16 code units, with `...` for omitted names. An object with no declared keys reports that it accepts no arguments. Use `additionalProperties: false` to express this explicitly, a schema to validate extra values, or `additionalProperties: true` (equivalent to `{}`) to accept extra values subject to empty-schema safety checks.
 
 ## Structured tool results
 

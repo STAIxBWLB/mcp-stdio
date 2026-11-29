@@ -97,7 +97,24 @@ function valueError(value: unknown, raw: unknown, path: string, defaultStringLen
       if (Object.hasOwn(s.properties ?? {}, key)) schema = s.properties[key];
       else if (s.additionalProperties === true) schema = {};
       else if (!input && s.additionalProperties === undefined) continue;
-      else if (!plain(s.additionalProperties)) return `${path ? path + ": " : ""}unknown argument: ${key}`;
+      else if (!plain(s.additionalProperties)) {
+        const message = `${path ? path + ": " : ""}unknown argument: ${key}`;
+        if (!input) return message;
+        const names = Object.keys(s.properties ?? {});
+        if (names.length === 0) return message + "; no arguments accepted";
+        const allowed: string[] = [];
+        let length = 0;
+        for (const name of names.slice(0, 12)) {
+          if (name.length > 512 - length) break;
+          const label = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) ? name : JSON.stringify(name);
+          const nextLength = length + label.length + (allowed.length ? 2 : 0);
+          if (nextLength > 512) break;
+          allowed.push(label);
+          length = nextLength;
+        }
+        if (allowed.length < names.length) allowed.push("...");
+        return `${message}; allowed: ${allowed.join(", ")}`;
+      }
       else schema = s.additionalProperties;
       const error = valueError(value[key], schema, child, defaultStringLength, depth + 1);
       if (error) return error;
