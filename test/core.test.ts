@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Readable, Writable } from "node:stream";
 import { readFrames } from "../src/framing.ts";
+import { outputError } from "../src/validator.ts";
 import { argumentError, schemaError, validArguments, writeConfirmed } from "../src/index.ts";
 
 describe("validator", () => {
@@ -27,6 +28,12 @@ describe("validator", () => {
     expect(argumentError({ extra: "private value" }, schema)).toBe("unknown argument: extra; allowed: question, title, empty");
     expect(argumentError({ question: { id: 32 } }, schema)).toBe("question: unknown argument: id; allowed: instructions, options");
     expect(argumentError({ empty: { id: 32 } }, schema)).toBe("empty: unknown argument: id; no arguments accepted");
+  });
+
+  test("closed output schemas still reject unknown keys with the existing diagnostic", () => {
+    const schema = { type: "object", properties: { text: { type: "string" } }, additionalProperties: false };
+    expect(outputError({ text: "ok" }, schema)).toBeUndefined();
+    expect(outputError({ extra: "private value" }, schema)).toBe("output: unknown argument: extra");
   });
 
   test("unknown argument hints limit the number and length of accepted field names", () => {
