@@ -14,6 +14,30 @@ describe("validator", () => {
     expect(validArguments("x", { type: "string", unknown: true })).toBe(false);
     expect(argumentError({ x: "abc" }, { type: "object", properties: { x: { type: "string", maxLength: 2 } } })).toBe("x: longer than 2");
   });
+
+  test("unknown arguments list fields from the rejected object's schema", () => {
+    const schema = {
+      type: "object",
+      properties: {
+        question: { type: "object", properties: { instructions: {}, options: {} }, additionalProperties: false },
+        title: {},
+        empty: { type: "object", additionalProperties: false },
+      },
+    };
+    expect(argumentError({ extra: "private value" }, schema)).toBe("unknown argument: extra; allowed: question, title, empty");
+    expect(argumentError({ question: { id: 32 } }, schema)).toBe("question: unknown argument: id; allowed: instructions, options");
+    expect(argumentError({ empty: { id: 32 } }, schema)).toBe("empty: unknown argument: id; no arguments accepted");
+  });
+
+  test("unknown argument hints limit the number and length of accepted field names", () => {
+    const names = Array.from({ length: 13 }, (_, index) => `field${index + 1}`);
+    const schema = { type: "object", properties: Object.fromEntries(names.map(name => [name, {}])) };
+    expect(argumentError({ extra: 1 }, schema)).toBe(`unknown argument: extra; allowed: ${names.slice(0, 12).join(", ")}, ...`);
+    const longNames = Object.fromEntries(["a", "b", "c"].map(char => [char.repeat(180), {}]));
+    expect(argumentError({ extra: 1 }, { type: "object", properties: longNames })).toBe(
+      `unknown argument: extra; allowed: ${"a".repeat(180)}, ${"b".repeat(180)}, ...`,
+    );
+  });
 });
 
 test("frame overflow recovers and incomplete and invalid UTF-8 are refused", async () => {

@@ -4,6 +4,10 @@ All notable changes to `@staix/mcp-stdio` are recorded here. The format follows 
 
 ## [Unreleased]
 
+### Fixed
+
+- Unknown argument errors now list the accepted fields at the rejected object's schema level (#22). Consumers should rerun the shared transcripts against the next 0.x release because the recorded error text changed.
+
 ## [0.4.0] - 2026-11-29
 
 ### Changed
