@@ -45,11 +45,25 @@ Changes to the package follow these rules:
 | `2025-11-25` | `initialize` and `notifications/initialized` | Tool result with `isError: true` |
 | `2025-06-18`, `2025-03-26`, `2024-11-05` | `initialize` and `notifications/initialized` | JSON-RPC `-32602` |
 
-For `2026-07-28`, send `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities` in `params._meta` on every request. A request is stateless when its `_meta` carries either field or the process is already in the stateless era. Stateless requests are checked in this order. On a process already in the initialize era, the request gets `-32602` naming that era. An `initialize` request gets `-32601` naming the supported versions. A missing or malformed field (a version that is not a string, capabilities that are not an object) gets `-32602`. An unsupported version gets `-32022` with the supported versions. Before the era is decided, a request with neither field gets initialize-era handling: `initialize` and `ping` are answered, and any other request gets `-32002` until `notifications/initialized` follows a successful `initialize`. `server/discover` and pre-initialize legacy `ping` leave the era undecided. A successful `initialize` selects the initialize era. A stateless request other than `server/discover` selects the stateless era only after it passes the checks above. A stateless request rejected by those checks leaves an undecided process undecided. The stateless era has no `ping`; use `server/discover` to query server information.
+For `2026-07-28`, send `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities` in `params._meta` on every request. A request is stateless when its `_meta` carries either field or the process is already in the stateless era. Stateless requests are checked in this order. On a process already in the initialize era, the request gets `-32602` naming that era. An `initialize` request gets `-32601` naming the supported versions. A missing or malformed field (a version that is not a string, capabilities that are not an object) gets `-32602`. An unsupported version gets `-32022` with the requested revision and supported stateless revisions. `server/discover` also lists only supported stateless revisions. Before the era is decided, a request with neither field gets initialize-era handling: `initialize` and `ping` are answered, and any other request gets `-32002` until `notifications/initialized` follows a successful `initialize`. `server/discover` and pre-initialize legacy `ping` leave the era undecided. A successful `initialize` selects the initialize era. A stateless request other than `server/discover` selects the stateless era only after it passes the checks above. A stateless request rejected by those checks leaves an undecided process undecided. The stateless era has no `ping`; use `server/discover` to query server information.
 
 Stateless results include `resultType: "complete"` and server identity in `_meta`. Discovery and tool listings default to `ttlMs: 0` and `cacheScope: "private"`. Set `listCache` to change those values for stateless `tools/list`.
 
 Tool definitions can include `title`, `icons`, `outputSchema`, and annotations with a display title and boolean hints.
+
+## Official SDK
+
+The stdio tests use the official TypeScript SDK client pinned to `@modelcontextprotocol/client@2.4.0` as a dev dependency. They exercise default negotiation at `2025-11-25` and auto negotiation at `2026-07-28`.
+
+| Behaviour | This package | Official SDK server 2.4.0 |
+| --- | --- | --- |
+| `tools.listChanged` | `false` because the tool list is fixed | `true` |
+| `inputSchema` | Advertised as supplied | Adds `$schema` |
+| Argument error text | Package diagnostic | Schema-library diagnostic |
+| Invalid arguments at `2024-11-05` | JSON-RPC `-32602` | Tool result with `isError` |
+| Unknown revision on a stateless request | JSON-RPC `-32022` per the specification | Answers the request |
+| `initialize` after selecting the stateless era | `-32601`, with the supported revision in the message | `-32022`, with the revision in `data` |
+| Scope | Tools over stdio, with no runtime dependencies | Also supports resources, prompts, HTTP and tasks |
 
 ## Tool input schemas
 

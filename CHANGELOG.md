@@ -4,6 +4,16 @@ All notable changes to `@staix/mcp-stdio` are recorded here. The format follows 
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-30
+
+### Fixed
+
+- The `server/discover` result and the three `-32022` error responses recorded in `fixtures/v1/2026-07-28.jsonl` now list only `2026-07-28` as a supported stateless revision (#26).
+
+### Added
+
+- Stdio interoperability tests with the official TypeScript SDK client, pinned to 2.4.0 for development.
+
 ## [0.5.0] - 2026-11-29
 
 ### Fixed
