@@ -1,8 +1,19 @@
 # Changelog
 
-All notable changes to `@staix/mcp-stdio` are recorded here. The format follows Keep a Changelog. During 0.x, a breaking API change or a changed transcript is a minor release and anything else a patch. 1.0.0 follows the four consumer migrations; from then on, those changes are a major release.
+All notable changes to `@staix/mcp-stdio` are recorded here. The format follows Keep a Changelog. During 0.x, a breaking API change or a changed transcript is a minor release and anything else a patch. Starting with 1.0.0, a breaking API change or a change to an existing transcript requires a major release.
 
 ## [Unreleased]
+
+## [1.0.0] - 2026-12-01
+
+### Changed
+
+- Promoted the shared stdio core to 1.0.0 after all four consumers migrated and added shared transcript coverage. The versions pinned at merge were:
+  - [agent-mem #650](https://github.com/STAIxBWLB/agent-mem/pull/650) pinned `0.2.0`.
+  - [vault-mem #333](https://github.com/STAIxBWLB/vault-mem/pull/333) pinned `0.4.0`.
+  - [agent-research #210](https://github.com/STAIxBWLB/agent-research/pull/210) pinned `0.4.0`.
+  - [agent-decide #26](https://github.com/STAIxBWLB/agent-decide/pull/26) pinned `0.4.0`.
+- From 1.0.0 onward, breaking API changes and changes to existing transcripts require a major release. Backward-compatible additions require a minor release, and fixes that preserve the API and existing transcripts require a patch release.
 
 ## [0.6.0] - 2026-11-30
 
@@ -85,7 +96,8 @@ First release: a zero-runtime-dependency MCP stdio server core for Bun 1.4.4 or 
 
 - 0.1.0 was published to npm from a local checkout, so it carries no provenance attestation. The tag-triggered workflow run stopped at publish because the version already existed; the registry tarball shasum `5668cc66acbd5eda3ebd55a376c7a223f40d472c` matches the one it built from the tag. Later versions publish through the workflow with npm trusted publishing.
 
-[Unreleased]: https://github.com/STAIxBWLB/mcp-stdio/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/STAIxBWLB/mcp-stdio/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/STAIxBWLB/mcp-stdio/compare/v0.6.0...v1.0.0
 [0.6.0]: https://github.com/STAIxBWLB/mcp-stdio/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/STAIxBWLB/mcp-stdio/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/STAIxBWLB/mcp-stdio/compare/v0.3.0...v0.4.0
