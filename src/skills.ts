@@ -45,7 +45,12 @@ function frontmatter(payload: File["payload"], name: string): Entry["frontmatter
   const text = "text" in payload ? payload.text.replace(/^﻿/, "").replaceAll("\r\n", "\n") : "";
   const header = /^---\n([\s\S]*?)^---[\t ]*$/m.exec(text);
   if (!header || header.index !== 0) throw new Error("SKILL.md must begin with YAML frontmatter");
-  const data: unknown = Bun.YAML.parse(header[1]!);
+  let data: unknown;
+  try {
+    data = Bun.YAML.parse(header[1]!);
+  } catch (error) {
+    throw new Error(`SKILL.md frontmatter contains invalid YAML (${errorMessage(error)}). Fix the YAML between the --- lines.`, { cause: error });
+  }
   if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("frontmatter must contain name and description");
   const { name: declared, description } = data as Record<string, unknown>;
   if (typeof declared !== "string" || declared.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(declared)) {
@@ -64,7 +69,11 @@ function frontmatter(payload: File["payload"], name: string): Entry["frontmatter
     throw new Error("frontmatter metadata must map strings to strings");
   }
   const fields = { ...data, name: declared, description };
-  JSON.stringify(fields); // Reject YAML graphs that cannot be sent as JSON.
+  try {
+    JSON.stringify(fields);
+  } catch (error) {
+    throw new Error(`SKILL.md frontmatter cannot be converted to JSON (${errorMessage(error)}). Fix the YAML between the --- lines.`, { cause: error });
+  }
   return fields;
 }
 

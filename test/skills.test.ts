@@ -198,6 +198,16 @@ type StartupCase = {
 };
 const startupCases: StartupCase[] = [
   { label: "missing frontmatter", prep: root => writeFile(join(root, "SKILL.md"), "# alpha"), message: "YAML frontmatter" },
+  {
+    label: "invalid YAML",
+    prep: root => writeFile(join(root, "SKILL.md"), "---\nname: [alpha\n---\n"),
+    message: "SKILL.md frontmatter contains invalid YAML (YAML Parse error: Unexpected token). Fix the YAML between the --- lines.",
+  },
+  {
+    label: "cyclic YAML",
+    prep: root => writeFile(join(root, "SKILL.md"), "---\nname: alpha\ndescription: Test\ncycle: &c { back: *c }\n---\n"),
+    message: "SKILL.md frontmatter cannot be converted to JSON (JSON.stringify cannot serialize cyclic structures.). Fix the YAML between the --- lines.",
+  },
   { label: "missing name", prep: root => writeFile(join(root, "SKILL.md"), "---\ndescription: Test\n---\n"), message: "frontmatter name" },
   { label: "missing description", prep: root => writeFile(join(root, "SKILL.md"), "---\nname: alpha\n---\n"), message: "frontmatter description" },
   { label: "invalid name", prep: root => writeFile(join(root, "SKILL.md"), "---\nname: Alpha\ndescription: Test\n---\n"), message: "lowercase" },
