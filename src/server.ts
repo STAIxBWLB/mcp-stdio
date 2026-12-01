@@ -110,7 +110,7 @@ export async function serve(options: ServeOptions): Promise<void> {
         return;
       }
       if (requested !== STATELESS_VERSION) {
-        await error(id, ERROR.UNSUPPORTED_PROTOCOL_VERSION, "Unsupported protocol version", { supported: PROTOCOL_VERSIONS, requested });
+        await error(id, ERROR.UNSUPPORTED_PROTOCOL_VERSION, "Unsupported protocol version", { supported: [STATELESS_VERSION], requested });
         return;
       }
       if (discover) {
@@ -118,7 +118,7 @@ export async function serve(options: ServeOptions): Promise<void> {
           await error(id, ERROR.INVALID_PARAMS, "Invalid discovery parameters. Send only _meta in params."); return;
         }
         await send({ jsonrpc: "2.0", id, result: complete({
-          supportedVersions: PROTOCOL_VERSIONS,
+          supportedVersions: [STATELESS_VERSION],
           capabilities: { tools: { listChanged: false } },
           ...(options.instructions === undefined ? {} : { instructions: options.instructions }),
           ...NO_CACHE,

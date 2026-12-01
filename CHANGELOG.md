@@ -4,6 +4,17 @@ All notable changes to `@staix/mcp-stdio` are recorded here. The format follows 
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-30
+
+### Fixed
+
+- The `server/discover` result and all four `-32022` error responses recorded in `fixtures/v1/2026-07-28.jsonl` now list only `2026-07-28` as a supported stateless revision (#26).
+- The `2026-07-28-unsupported-version-then-initialize` transcript adds a stateless `tools/list` request (ID 4) at `2025-11-25`. The server returns `-32022` with `requested: "2025-11-25"` and `supported: ["2026-07-28"]`. The following `initialize` now requests `2099-01-01` and still negotiates `2025-11-25`.
+
+### Added
+
+- Stdio interoperability tests with the official TypeScript SDK client, pinned to 2.4.0 for development.
+
 ## [0.5.0] - 2026-11-29
 
 ### Fixed
@@ -74,7 +85,8 @@ First release: a zero-runtime-dependency MCP stdio server core for Bun 1.4.4 or 
 
 - 0.1.0 was published to npm from a local checkout, so it carries no provenance attestation. The tag-triggered workflow run stopped at publish because the version already existed; the registry tarball shasum `5668cc66acbd5eda3ebd55a376c7a223f40d472c` matches the one it built from the tag. Later versions publish through the workflow with npm trusted publishing.
 
-[Unreleased]: https://github.com/STAIxBWLB/mcp-stdio/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/STAIxBWLB/mcp-stdio/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/STAIxBWLB/mcp-stdio/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/STAIxBWLB/mcp-stdio/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/STAIxBWLB/mcp-stdio/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/STAIxBWLB/mcp-stdio/compare/v0.2.0...v0.3.0
