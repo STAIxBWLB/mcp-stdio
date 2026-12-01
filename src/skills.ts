@@ -1,0 +1,195 @@
+import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { lstat, open, readdir } from "node:fs/promises";
+import { basename, extname, isAbsolute, join } from "node:path";
+
+export interface SkillsOptions {
+  dir: string;
+  extra?: Record<string, string>;
+}
+
+export const SKILL_CAPABILITIES = { resources: {}, extensions: { "io.modelcontextprotocol/skills": {} } };
+const MAX_BYTES = 16 * 1024 * 1024;
+const MAX_FILES = 512;
+const MANIFEST = "SKILL.md";
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const mimeTypes: Record<string, string> = {
+  md: "text/markdown", markdown: "text/markdown", txt: "text/plain", json: "application/json",
+  yaml: "application/yaml", yml: "application/yaml", py: "text/x-python", sh: "application/x-sh",
+  bash: "application/x-sh", js: "text/javascript", mjs: "text/javascript", ts: "text/typescript",
+  html: "text/html", css: "text/css", csv: "text/csv", xml: "application/xml", svg: "image/svg+xml",
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp",
+  pdf: "application/pdf",
+};
+
+interface Resource {
+  uri: string;
+  digest: string;
+  size: number;
+}
+interface File extends Resource {
+  mimeType: string;
+  payload: { text: string } | { blob: string };
+}
+interface Entry {
+  uri: string;
+  frontmatter: Record<string, unknown> & { name: string; description: string };
+  resources: Resource[];
+}
+
+function order(a: { uri: string }, b: { uri: string }): number {
+  return a.uri < b.uri ? -1 : a.uri > b.uri ? 1 : 0;
+}
+
+function frontmatter(payload: File["payload"], name: string): Entry["frontmatter"] {
+  const text = "text" in payload ? payload.text.replace(/^﻿/, "").replaceAll("\r\n", "\n") : "";
+  const header = /^---\n([\s\S]*?)^---[\t ]*$/m.exec(text);
+  if (!header || header.index !== 0) throw new Error("SKILL.md must begin with YAML frontmatter");
+  const data: unknown = Bun.YAML.parse(header[1]!);
+  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("frontmatter must contain name and description");
+  const { name: declared, description } = data as Record<string, unknown>;
+  if (typeof declared !== "string" || declared.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(declared)) {
+    throw new Error("frontmatter name must contain 1–64 lowercase letters, digits and single hyphens");
+  }
+  if (declared !== name) throw new Error("frontmatter name must match the directory name");
+  if (typeof description !== "string" || !description || [...description].length > 1024) {
+    throw new Error("frontmatter description must contain 1–1024 characters");
+  }
+  const { compatibility, metadata } = data as Record<string, unknown>;
+  if (compatibility !== undefined && (typeof compatibility !== "string" || !compatibility || [...compatibility].length > 500)) {
+    throw new Error("frontmatter compatibility must contain 1–500 characters");
+  }
+  if (metadata !== undefined && (!metadata || typeof metadata !== "object" || Array.isArray(metadata) ||
+      Object.values(metadata).some(value => typeof value !== "string"))) {
+    throw new Error("frontmatter metadata must map strings to strings");
+  }
+  const fields = { ...data, name: declared, description };
+  JSON.stringify(fields); // Reject YAML graphs that cannot be sent as JSON.
+  return fields;
+}
+
+async function readSkillFile(path: string, relative: string, uri: string, remaining: number, resultBytes: number): Promise<File> {
+  if (!(await lstat(path)).isFile()) throw new Error(`${relative} must be a regular file without a symbolic link`);
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile()) throw new Error(`${relative} must be a regular file`);
+    if (stat.size > remaining) throw new Error("skill exceeds 16 MiB");
+    if (stat.size > resultBytes) throw new Error(`${relative} read payload exceeds resultBytes (${resultBytes})`);
+    const buffer = Buffer.alloc(stat.size + 1);
+    let size = 0;
+    while (size < buffer.length) {
+      const { bytesRead } = await file.read(buffer, size, buffer.length - size, size);
+      if (!bytesRead) break;
+      size += bytesRead;
+    }
+    if (size !== stat.size) throw new Error(`${relative} changed while being read`);
+    const bytes = buffer.subarray(0, size);
+    let payload: File["payload"];
+    try { payload = { text: utf8.decode(bytes) }; }
+    catch {
+      if (4 * Math.ceil(size / 3) > resultBytes) throw new Error(`${relative} Base64 read payload exceeds resultBytes (${resultBytes})`);
+      payload = { blob: bytes.toString("base64") };
+    }
+    const extension = extname(relative).slice(1).toLowerCase();
+    const mimeType = Object.hasOwn(mimeTypes, extension) ? mimeTypes[extension]! : "application/octet-stream";
+    return { uri, digest: "sha256:" + createHash("sha256").update(bytes).digest("hex"), size, mimeType, payload };
+  } finally {
+    await file.close();
+  }
+}
+
+function parentPaths(relative: string): string[] {
+  const parts = relative.split("/");
+  return parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join("/"));
+}
+
+function extraDestination(relative: string, source: string): void {
+  if (!isAbsolute(source) || isAbsolute(relative) || relative.includes("\\") ||
+      relative.split("/").some(part => !part || part.startsWith(".") || part.includes("\0"))) {
+    throw new Error(`invalid extra path ${JSON.stringify(relative)} or non-absolute source file`);
+  }
+  if (relative !== MANIFEST && basename(relative) === MANIFEST) throw new Error(`nested extra ${relative}`);
+}
+
+// Match the SDK's URL path spelling for characters that need percent encoding.
+function toUri(name: string, path: string): string {
+  return `skill://${name}/${path.replaceAll(/[^\w!$&'()*+,.:;=@[\]|~/-]/gu, encodeURIComponent)}`;
+}
+
+async function readSkill(root: string, name: string, extra: Record<string, string>, resultBytes: number, retain?: string) {
+  const files = new Map<string, Omit<File, "payload"> & { payload?: File["payload"] }>();
+  const directories = new Set<string>();
+  let bytes = 0;
+  const add = async (relative: string, path: string) => {
+    if (files.has(relative) || directories.has(relative) ||
+        parentPaths(relative).some(parent => files.has(parent))) {
+      throw new Error(`extra path ${relative} collides with a skill path`);
+    }
+    if (files.size === MAX_FILES) throw new Error("skill exceeds 512 files");
+    const uri = toUri(name, relative);
+    const { payload, ...file } = await readSkillFile(path, relative, uri, MAX_BYTES - bytes, resultBytes);
+    bytes += file.size;
+    files.set(relative, { ...file, ...(relative === MANIFEST || uri === retain ? { payload } : {}) });
+  };
+  const walk = async (dir: string, prefix: string) => {
+    if (!(await lstat(dir)).isDirectory()) throw new Error(`${prefix || name} must be a directory without a symbolic link`);
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (entry.name.startsWith(".")) continue;
+      const path = join(dir, entry.name);
+      const relative = prefix + entry.name;
+      if (entry.isSymbolicLink()) throw new Error(`${relative} is a symbolic link`);
+      if (relative !== MANIFEST && entry.name === MANIFEST) throw new Error(`nested ${relative}`);
+      if (entry.isDirectory()) {
+        directories.add(relative);
+        await walk(path, relative + "/");
+      } else await add(relative, path);
+    }
+  };
+  await walk(root, "");
+  for (const [relative, path] of Object.entries(extra)) {
+    extraDestination(relative, path);
+    await add(relative, path);
+    for (const parent of parentPaths(relative)) directories.add(parent);
+  }
+  const manifest = files.get(MANIFEST);
+  if (!manifest?.payload) throw new Error("missing SKILL.md");
+  const entry: Entry = {
+    uri: manifest.uri,
+    frontmatter: frontmatter(manifest.payload, name),
+    resources: Array.from(files.values(), ({ uri, digest, size }) => ({ uri, digest, size })).sort(order),
+  };
+  const { description } = entry.frontmatter;
+  const listing = { uri: manifest.uri, name, description, mimeType: manifest.mimeType, size: manifest.size };
+  const file = retain === undefined ? undefined : Array.from(files.values()).find(item => item.uri === retain);
+  return { entry, listing, contents: file?.payload && { uri: file.uri, mimeType: file.mimeType, ...file.payload } };
+}
+
+export async function scanSkills(options: SkillsOptions, resultBytes: number, strict: boolean, uri?: string) {
+  const skills: Awaited<ReturnType<typeof readSkill>>[] = [];
+  if (!isAbsolute(options.dir)) throw new Error("skills.dir must be an absolute path");
+  try {
+    if (!(await lstat(options.dir)).isDirectory()) throw new Error("must be a directory without a symbolic link");
+    for (const item of await readdir(options.dir, { withFileTypes: true })) {
+      if (item.name.startsWith(".")) continue;
+      const root = join(options.dir, item.name);
+      try {
+        if (item.isSymbolicLink()) throw new Error("is a symbolic link");
+        if (!item.isDirectory() || !(await readdir(root)).includes(MANIFEST)) continue;
+        if (uri !== undefined && !uri.startsWith(`skill://${item.name}/`)) continue;
+        skills.push(await readSkill(root, item.name, options.extra ?? {}, resultBytes, uri));
+      } catch (error) {
+        if (strict) throw new Error(`Skill ${JSON.stringify(item.name)}: ${String(error)}`, { cause: error });
+      }
+    }
+    if (strict && skills.length === 0) {
+      for (const [relative, source] of Object.entries(options.extra ?? {})) {
+        extraDestination(relative, source);
+        await readSkillFile(source, relative, "", MAX_BYTES, resultBytes);
+      }
+    }
+  } catch (error) {
+    if (strict) throw new Error(`Skills directory: ${String(error)}`, { cause: error });
+  }
+  return skills.sort((a, b) => order(a.entry, b.entry));
+}
