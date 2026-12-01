@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { OPAQUE_FAILURE } from "./messages.ts";
 import { once } from "node:events";
 import type { Readable, Writable } from "node:stream";
@@ -35,7 +36,12 @@ export interface Tool {
   outputSchema?: Record<string, unknown>;
   annotations?: ToolAnnotations;
 }
-export type Handler = (args: Record<string, unknown>) => unknown | Promise<unknown>;
+export interface SessionContext {
+  readonly sessionId: string;
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+}
+export type Handler = (args: Record<string, unknown>, context: SessionContext) => unknown | Promise<unknown>;
 export interface ServeOptions {
   name: string; version: string; instructions?: string;
   tools: readonly Tool[]; handlers: Record<string, Handler>;
@@ -43,8 +49,8 @@ export interface ServeOptions {
   limits?: { frameBytes?: number; resultBytes?: number; defaultStringLength?: number; toolFrameBytes?: (name: string) => number | undefined };
   skills?: SkillsOptions;
   listCache?: { ttlMs: number; cacheScope: "private" | "public" };
-  failureText?: (error: unknown) => string | undefined;
-  onEmitted?: (tool: string, id: string | number, value: unknown) => void | Promise<void>;
+  failureText?: (error: unknown, context: SessionContext) => string | undefined;
+  onEmitted?: (tool: string, id: string | number, value: unknown, context: SessionContext) => void | Promise<void>;
 }
 const plain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v) && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
 
@@ -53,8 +59,12 @@ const CAPABILITIES_KEY = "io.modelcontextprotocol/clientCapabilities";
 const SERVER_INFO_KEY = "io.modelcontextprotocol/serverInfo";
 const NO_CACHE = { ttlMs: 0, cacheScope: "private" } as const;
 
-/** MCP basic/transports: newline stdio only. Sequential, bounded, no listener or timer. */
-export async function serve(options: ServeOptions): Promise<void> {
+export function newSessionContext(cwd = process.cwd(), env: SessionContext["env"] = process.env): SessionContext {
+  return Object.freeze({ sessionId: randomUUID(), cwd, env });
+}
+
+/** Validate configuration before reading from a transport. */
+export async function validateServerOptions(options: ServeOptions): Promise<void> {
   for (const tool of options.tools) {
     for (const field of ["inputSchema", "outputSchema"] as const) {
       const schema = tool[field];
@@ -63,17 +73,40 @@ export async function serve(options: ServeOptions): Promise<void> {
       if (invalid) throw new Error(`Tool ${JSON.stringify(tool.name)} ${field} at ${invalid}`);
     }
   }
-  const input = options.input ?? process.stdin, output = options.output ?? process.stdout;
+  if (options.skills) await scanSkills(options.skills, options.limits?.resultBytes ?? 262_144, true);
+}
+
+/** Serve one sequential, bounded MCP session over newline stdio. */
+export async function serve(options: ServeOptions): Promise<void> {
+  const context = newSessionContext();
+  await validateServerOptions(options);
+  try {
+    await serveSession(options, context, options.input ?? process.stdin, options.output ?? process.stdout);
+  } finally {
+    await options.close?.();
+  }
+}
+
+export async function serveSession(
+  options: ServeOptions,
+  context: SessionContext,
+  input: AsyncIterable<Uint8Array | string>,
+  output: Writable,
+  confirmWrites = false,
+): Promise<void> {
   const frameBytes = options.limits?.frameBytes ?? 65_536, resultBytes = options.limits?.resultBytes ?? 262_144;
   const skills = options.skills;
-  if (skills) await scanSkills(skills, resultBytes, true);
   const capabilities = { tools: { listChanged: false }, ...(skills ? SKILL_CAPABILITIES : {}) };
   let phase: "new" | "initializing" | "ready" = "new";
   let protocolVersion: (typeof PROTOCOL_VERSIONS)[number] | undefined;
   let stateless = false;
   const serverInfo = { name: options.name, version: options.version };
   let confirmedWriteFailed = false;
-  const send = async (response: unknown) => { if (!output.write(JSON.stringify(response) + "\n")) await once(output, "drain"); };
+  const send = async (response: unknown) => {
+    const line = JSON.stringify(response) + "\n";
+    if (confirmWrites) await writeConfirmed(output, line);
+    else if (!output.write(line)) await once(output, "drain");
+  };
   const error = (id: unknown, code: number, message: string, data?: unknown) =>
     send({ jsonrpc: "2.0", id, error: { code, message, ...(data === undefined ? {} : { data }) } });
   const complete = (result: Record<string, unknown>) =>
@@ -209,7 +242,7 @@ export async function serve(options: ServeOptions): Promise<void> {
     }
     let result: Record<string, unknown>, observedValue: unknown, succeeded = false;
     try {
-      const value = await handler(args as Record<string, unknown>), text = JSON.stringify(value);
+      const value = await handler(args as Record<string, unknown>, context), text = JSON.stringify(value);
       if (text === undefined) throw new Error("result unavailable");
       if (Buffer.byteLength(text) > resultBytes) throw new ResultTooLarge(resultBytes);
       result = { content: [{ type: "text", text }] };
@@ -227,28 +260,26 @@ export async function serve(options: ServeOptions): Promise<void> {
       succeeded = true;
     } catch (failure) {
       let text: string | undefined;
-      try { text = options.failureText?.(failure); } catch { /* failure shaping cannot break the protocol */ }
+      try { text = options.failureText?.(failure, context); } catch { /* failure shaping cannot break the protocol */ }
       result = { isError: true, content: [{ type: "text", text: text ?? OPAQUE_FAILURE }] };
     }
     if (modern) result = complete(result);
     if (succeeded && options.onEmitted) {
       try { await writeConfirmed(output, JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n"); }
       catch (failure) { confirmedWriteFailed = true; throw failure; }
-      try { await options.onEmitted(definition.name, id as string | number, observedValue); } catch { /* observation never changes the response */ }
+      try { await options.onEmitted(definition.name, id as string | number, observedValue, context); } catch { /* observation never changes the response */ }
     } else await send({ jsonrpc: "2.0", id, result });
   };
-  try {
-    await readFrames(input, frameBytes, async line => {
-      try { await handle(line); } catch (failure) {
-        if (confirmedWriteFailed || output.destroyed || output.errored) throw failure;
-        let id: string | number | null = null;
-        try { const msg: unknown = JSON.parse(line); if (plain(msg) && (typeof msg.id === "string" && msg.id.length <= 200 || typeof msg.id === "number" && Number.isSafeInteger(msg.id))) id = msg.id as string | number; } catch { /* malformed requests have no usable id */ }
-        await error(id, ERROR.INTERNAL_ERROR, "Internal error while handling the request; retry, and report it to the server maintainer if it persists");
-      }
-    }, async kind => {
-      if (kind === "overflow") await error(null, ERROR.INVALID_REQUEST, `Request exceeds the ${frameBytes % 1024 === 0 ? `${frameBytes / 1024} KiB` : `${frameBytes} bytes`} frame bound`);
-      else if (kind === "utf8") await error(null, ERROR.PARSE_ERROR, "Invalid UTF-8 input");
-      else await error(null, ERROR.PARSE_ERROR, "Incomplete request at EOF");
-    });
-  } finally { await options.close?.(); }
+  await readFrames(input, frameBytes, async line => {
+    try { await handle(line); } catch (failure) {
+      if (confirmedWriteFailed || output.destroyed || output.errored) throw failure;
+      let id: string | number | null = null;
+      try { const msg: unknown = JSON.parse(line); if (plain(msg) && (typeof msg.id === "string" && msg.id.length <= 200 || typeof msg.id === "number" && Number.isSafeInteger(msg.id))) id = msg.id as string | number; } catch { /* malformed requests have no usable id */ }
+      await error(id, ERROR.INTERNAL_ERROR, "Internal error while handling the request; retry, and report it to the server maintainer if it persists");
+    }
+  }, async kind => {
+    if (kind === "overflow") await error(null, ERROR.INVALID_REQUEST, `Request exceeds the ${frameBytes % 1024 === 0 ? `${frameBytes / 1024} KiB` : `${frameBytes} bytes`} frame bound`);
+    else if (kind === "utf8") await error(null, ERROR.PARSE_ERROR, "Invalid UTF-8 input");
+    else await error(null, ERROR.PARSE_ERROR, "Incomplete request at EOF");
+  });
 }

@@ -79,6 +79,16 @@ Declare `outputSchema` to return the handler's JSON value in `structuredContent`
 
 To migrate a consumer, keep its tool definitions and handlers, pass its existing name, version, limits, instructions and safe failure mapping to `serve`, and remove its local loop and validator. Run the shared transcripts and preserve tests for the consumer's own tool behavior. For agent-decide, pass `limits: { resultBytes: Infinity }` to keep its current unbounded result behavior, and change the nested `question` and `request` schemas to include `additionalProperties: {}` so their existing fields remain accepted. Agent-mem can preserve its previous opaque wording through `failureText`. Review `fixtures/v1/DIVERGENCES.md` and the strict initialization and validation contract before migrating.
 
+## Shared Unix socket sessions
+
+A tool's `mcp --listen <socket>` command calls `listen({ ...options, socket })`. The optional `--idle-exit-ms <n>` sets `idleExitMs`, and plain `mcp` calls `serve` over stdio. The package binds the supplied Unix socket, verifies each peer's user ID, and refuses an occupied path. The caller provides the directory and its permissions.
+
+A same-user shim first sends a newline-terminated JSON hello with exactly `v: 1`, `tool`, `version`, absolute `cwd`, string-valued `env`, and positive integer `pid`. The tool and version must match the backend. The hello uses the server's frame limit. A valid hello gets no response, so the shim can relay MCP frames immediately after it. Each connection negotiates its own MCP revision.
+
+Tool handlers, `onEmitted`, and `failureText` receive a trailing `SessionContext` with `sessionId`, `cwd`, and `env`. A stdio session uses the server process's working directory and environment. A socket session uses the hello's working directory and environment. Each session handles requests in order and other sessions can make progress while it awaits an asynchronous handler.
+
+With `idleExitMs`, the listener exits after that many milliseconds without an open connection, removes its socket, and calls `close` once. A connection waiting to send its hello counts as open. Run the transcript checks over real socket sessions with `runTranscripts(cases, options, "socket")` or `runConformance(options, "socket")`.
+
 ## Serve Agent Skills
 
 Set `skills: { dir: "/absolute/path/to/skills" }` in `serve` to publish Agent Skills over MCP (SEP-2640). Each visible child directory with a `SKILL.md` becomes a skill. Use `extra: { "references/adapter.md": "/absolute/path/to/adapter.md" }` to add a shared file to every skill.

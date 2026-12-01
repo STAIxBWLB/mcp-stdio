@@ -4,6 +4,13 @@ All notable changes to `@staix/mcp-stdio` are recorded here. The format follows 
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-01
+
+### Added
+
+- `listen` serves independent MCP sessions over a Unix socket on macOS and Linux, verifies peer credentials, and supports idle shutdown (#24).
+- Handlers, failure formatters, and emission callbacks receive a per-session context on both stdio and sockets. Transcript checks can replay either transport.
+
 ## [1.1.0] - 2026-12-01
 
 ### Added
@@ -102,7 +109,8 @@ First release: a zero-runtime-dependency MCP stdio server core for Bun 1.4.4 or 
 
 - 0.1.0 was published to npm from a local checkout, so it carries no provenance attestation. The tag-triggered workflow run stopped at publish because the version already existed; the registry tarball shasum `5668cc66acbd5eda3ebd55a376c7a223f40d472c` matches the one it built from the tag. Later versions publish through the workflow with npm trusted publishing.
 
-[Unreleased]: https://github.com/STAIxBWLB/mcp-stdio/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/STAIxBWLB/mcp-stdio/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/STAIxBWLB/mcp-stdio/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/STAIxBWLB/mcp-stdio/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/STAIxBWLB/mcp-stdio/compare/v0.6.0...v1.0.0
 [0.6.0]: https://github.com/STAIxBWLB/mcp-stdio/compare/v0.5.0...v0.6.0

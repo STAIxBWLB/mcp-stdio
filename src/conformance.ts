@@ -1,25 +1,60 @@
 import { createHash } from "node:crypto";
 import { SKILL_CAPABILITIES } from "./skills.ts";
 import { OPAQUE_FAILURE } from "./messages.ts";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createConnection } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
-import { serve, ResultTooLarge, type ServeOptions } from "./server.ts";
+import { serve, newSessionContext, ResultTooLarge, type ServeOptions } from "./server.ts";
+import { startListener } from "./listen.ts";
 
 /** A recorded request stream and its exact response stream. */
 export interface TranscriptCase { id: string; input: string | number[] | { repeat: string; count: number; suffix: string }; output: string; packageOutput?: string; spec?: string }
 export interface TranscriptResult { id: string; expected: string; actual: string; passed: boolean }
+type ReplayOptions = Omit<ServeOptions, "input" | "output" | "close">;
+export type TranscriptTransport = "stdio" | "socket";
+
+async function replaySocket(input: Buffer, options: ReplayOptions): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "mcp-transcript-"));
+  const path = join(dir, "s");
+  try {
+    const listener = await startListener({ ...options, socket: path });
+    try {
+      const socket = createConnection(path);
+      const hello = { v: 1, tool: options.name, version: options.version, cwd: process.cwd(), env: {}, pid: process.pid };
+      socket.end(Buffer.concat([Buffer.from(JSON.stringify(hello) + "\n"), input]));
+      const chunks: Buffer[] = [];
+      for await (const chunk of socket) chunks.push(chunk);
+      return Buffer.concat(chunks).toString();
+    } finally {
+      listener.stop();
+      await listener.closed;
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 /** Replay transcript cases against a consumer's actual tool table and options. */
-export function runTranscripts(options: Omit<ServeOptions, "input" | "output" | "close">): Promise<TranscriptResult[]>;
-export function runTranscripts(cases: readonly TranscriptCase[], options: Omit<ServeOptions, "input" | "output" | "close">): Promise<TranscriptResult[]>;
-export async function runTranscripts(casesOrOptions: readonly TranscriptCase[] | Omit<ServeOptions, "input" | "output" | "close">, suppliedOptions?: Omit<ServeOptions, "input" | "output" | "close">): Promise<TranscriptResult[]> {
-  if (!Array.isArray(casesOrOptions)) return runConformance(casesOrOptions as Omit<ServeOptions, "input" | "output" | "close">);
-  const cases = casesOrOptions as readonly TranscriptCase[], options = suppliedOptions!;
+export function runTranscripts(options: ReplayOptions, transport?: TranscriptTransport): Promise<TranscriptResult[]>;
+export function runTranscripts(cases: readonly TranscriptCase[], options: ReplayOptions, transport?: TranscriptTransport): Promise<TranscriptResult[]>;
+export async function runTranscripts(
+  casesOrOptions: readonly TranscriptCase[] | ReplayOptions,
+  optionsOrTransport?: ReplayOptions | TranscriptTransport,
+  transport: TranscriptTransport = "stdio",
+): Promise<TranscriptResult[]> {
+  if (!Array.isArray(casesOrOptions)) {
+    return runConformance(casesOrOptions as ReplayOptions, optionsOrTransport as TranscriptTransport | undefined);
+  }
+  const cases = casesOrOptions as readonly TranscriptCase[], options = optionsOrTransport as ReplayOptions;
   const results: TranscriptResult[] = [];
   for (const item of cases) {
     let actual = "";
     const output = new Writable({ write(chunk, _encoding, callback) { actual += chunk.toString(); callback(); } });
     const input = typeof item.input === "string" || Array.isArray(item.input) ? item.input : item.input.repeat.repeat(item.input.count) + item.input.suffix;
-    await serve({ ...options, input: Readable.from([Buffer.from(input)]), output });
+    if (transport === "socket") actual = await replaySocket(Buffer.from(input), options);
+    else await serve({ ...options, input: Readable.from([Buffer.from(input)]), output });
     const expected = item.packageOutput ?? item.output;
     results.push({ id: item.id, expected, actual, passed: actual === expected });
   }
@@ -29,7 +64,7 @@ export async function runTranscripts(casesOrOptions: readonly TranscriptCase[] |
 type VersionedFixtureCase = TranscriptCase & { tools?: ServeOptions["tools"] };
 
 /** Run the shared protocol and handler cases with a consumer's configuration. */
-export async function runConformance(options: Omit<ServeOptions, "input" | "output" | "close">): Promise<TranscriptResult[]> {
+export async function runConformance(options: ReplayOptions, transport: TranscriptTransport = "stdio"): Promise<TranscriptResult[]> {
   const line = (value: unknown) => JSON.stringify(value) + "\n";
   const request = (id: number, method: string, params?: unknown) => line({ jsonrpc: "2.0", id, method, ...(params === undefined ? {} : { params }) });
   const response = (id: number | null, result: unknown) => line({ jsonrpc: "2.0", id, result });
@@ -58,9 +93,10 @@ export async function runConformance(options: Omit<ServeOptions, "input" | "outp
   const tools = fixtureNames.map(name => ({ name, description: name, inputSchema: schema }));
   const failure = new Error("fixture failure"), named = { code: "candidate_queue_full" };
   const fixtureOptions = { ...options, tools, handlers: { echo: (args: Record<string, unknown>) => args, fail: () => { throw failure; }, named: () => { throw named; }, large: () => "x".repeat(Number.isFinite(resultBytes) ? resultBytes + 1 : 262_145) } };
+  const context = newSessionContext(process.cwd(), transport === "socket" ? Object.create(null) : process.env);
   const failureResult = (value: unknown) => {
     let text: string | undefined;
-    try { text = options.failureText?.(value); } catch { /* same fallback as serve */ }
+    try { text = options.failureText?.(value, context); } catch { /* same fallback as serve */ }
     return { isError: true, content: [{ type: "text", text: text ?? OPAQUE_FAILURE }] };
   };
   add("invalid-arguments", ready + request(2, "tools/call", { name: "echo", arguments: { text: 7 } }), initialized + err(2, -32602, "text: expected string"), fixtureOptions);
@@ -115,13 +151,13 @@ export async function runConformance(options: Omit<ServeOptions, "input" | "outp
   for (const { item, options: selected } of cases) {
     let observed = 0;
     const observes = item.id === "emitted" || item.id === "2026-07-28-emitted";
-    const current = observes ? { ...selected, onEmitted: async (tool: string, id: string | number, value: unknown) => { observed++; await selected.onEmitted?.(tool, id, value); } } : selected;
-    results.push(...await runTranscripts([item], current));
+    const current = observes ? { ...selected, onEmitted: async (...args: Parameters<NonNullable<ServeOptions["onEmitted"]>>) => { observed++; await selected.onEmitted?.(...args); } } : selected;
+    results.push(...await runTranscripts([item], current, transport));
     if (observes) results.push({ id: `${item.id}-observation`, expected: "1", actual: String(observed), passed: observed === 1 });
   }
   if (options.skills) {
     const capture = async (input: string) => {
-      const [result] = await runTranscripts([{ id: "skills", input: ready + input, output: "" }], options);
+      const [result] = await runTranscripts([{ id: "skills", input: ready + input, output: "" }], options, transport);
       return result!.actual.trimEnd().split("\n").map(row => JSON.parse(row));
     };
     const [init, list] = await capture(request(2, "skills/list"));

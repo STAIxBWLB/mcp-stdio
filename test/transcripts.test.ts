@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { readdirSync, readFileSync } from "node:fs";
-import { ResultTooLarge, runTranscripts, type TranscriptCase, type ServeOptions } from "../src/index.ts";
+import { ResultTooLarge, runTranscripts, type TranscriptCase, type ServeOptions, type TranscriptTransport } from "../src/index.ts";
 
 const schema = { type: "object", properties: { text: { type: "string" } }, additionalProperties: false };
 const tools = ["echo", "fail", "named", "large"].map(name => ({ name, description: name, inputSchema: schema }));
@@ -35,7 +35,7 @@ function normalizeRecordedTools(tools: ServeOptions["tools"]): ServeOptions["too
 }
 
 for (const file of readdirSync("fixtures/v1").filter(name => name.endsWith(".jsonl"))) {
-  test(file, async () => {
+  test.each(["stdio", "socket"] as const)(`${file} over %s`, async (transport: TranscriptTransport) => {
     const cases = readFileSync(`fixtures/v1/${file}`, "utf8").trim().split("\n").map(line => JSON.parse(line) as TranscriptCase & { packageOutput?: string; tools?: ServeOptions["tools"]; frameBytes?: number; handlerNames?: string[]; fixtureKind?: string; resultBytes?: number; limitText?: string });
     const names: Record<string, [string, string]> = { "agent-mem.jsonl": ["amem", "fixture"], "vault-mem.jsonl": ["vault-mem", "fixture"], "agent-research.jsonl": ["agent-research", "fixture"], "agent-decide.jsonl": ["adec", "0.0.0"] };
     const identity = names[file.replace(/-(protocol|handler)\.jsonl$/, ".jsonl")];
@@ -54,7 +54,7 @@ for (const file of readdirSync("fixtures/v1").filter(name => name.endsWith(".jso
       const handlers = item.fixtureKind ? { fixture: item.fixtureKind === "handler-throw" ? () => { throw Error("fixture failure"); } : item.fixtureKind === "handler-oversize" ? () => "x".repeat(item.resultBytes! + 1) : () => ({ ok: true }) } : item.handlerNames ? Object.fromEntries(item.handlerNames.map(name => [name, () => ({})])) : options.handlers;
       const limits = versioned ? { ...options.limits, toolFrameBytes: undefined } : item.resultBytes ? { resultBytes: item.resultBytes } : item.frameBytes ? { frameBytes: item.frameBytes } : options.limits;
       const failureText = item.fixtureKind ? (error: unknown) => error instanceof ResultTooLarge ? item.limitText : undefined : options.failureText;
-      const [result] = await runTranscripts([item], { ...options, tools: item.tools ? normalizeRecordedTools(item.tools) : options.tools, handlers, limits, failureText });
+      const [result] = await runTranscripts([item], { ...options, tools: item.tools ? normalizeRecordedTools(item.tools) : options.tools, handlers, limits, failureText }, transport);
       expect(result.actual, result.id).toBe(item.packageOutput ?? result.expected);
     }
   });

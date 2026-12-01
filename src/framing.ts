@@ -1,8 +1,6 @@
-import type { Readable } from "node:stream";
-
 /** Consume bounded newline frames. Incomplete frames are never passed to the handler. */
 export async function readFrames(
-  input: Readable,
+  input: AsyncIterable<Uint8Array | string>,
   frameBytes: number,
   handle: (line: string) => Promise<void>,
   error: (message: "overflow" | "utf8" | "incomplete") => Promise<void>,
