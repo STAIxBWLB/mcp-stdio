@@ -113,10 +113,13 @@ test("skills are opt-in and stateless list caching follows the server option", a
   const on = await exchange(`
     import { serve } from "./src/index.ts";
     await serve(${JSON.stringify({ ...options, skills: { dir: fixture }, listCache: cache })});
-  `, input + send(3, "resources/list") + send(4, "skills/get", { uri: entryUri }) + send(5, "resources/read", { uri: entryUri }));
-  const [, skills, resources, get, read] = on.trimEnd().split("\n").map(row => JSON.parse(row));
+  `, input + send(3, "resources/list") + send(4, "skills/get", { uri: entryUri }) + send(5, "resources/read", { uri: entryUri }) +
+    send(6, "skills/get", { uri: 42 }) + send(7, "skills/list", { unexpected: true }));
+  const [, skills, resources, get, read, invalidGet, invalidList] = on.trimEnd().split("\n").map(row => JSON.parse(row));
   for (const message of [skills, resources]) expect(message.result).toMatchObject(cache);
   for (const message of [get, read]) expect(message.result).toMatchObject({ ttlMs: 0, cacheScope: "private" });
+  expect(invalidGet.error).toMatchObject({ code: -32602, message: "Invalid skills/get parameters. Send uri as a string and optional _meta as an object." });
+  expect(invalidList.error).toMatchObject({ code: -32602, message: "Invalid skills/list parameters. Omit params or send only _meta as an object." });
 });
 
 test.each(["2025-11-25", "2026-07-28"])("matches SDK catalog and read results in %s", async version => {
@@ -174,7 +177,10 @@ test("live edits refresh digests, and invalid skills disappear until repaired", 
       expect((await skills.read(after, "note.txt")).text).toBe("after");
       await symlink("note.txt", join(dir, "alpha/link"));
       expect((await skills.list()).skills).toEqual([]);
-      await expect(skills.get(entryUri)).rejects.toMatchObject({ code: -32602 });
+      await expect(skills.get(entryUri)).rejects.toMatchObject({
+        code: -32602,
+        message: expect.stringContaining("the skill may have become invalid"),
+      });
       await rm(join(dir, "alpha/link"));
       expect((await skills.list()).skills).toEqual([after]);
     } finally {

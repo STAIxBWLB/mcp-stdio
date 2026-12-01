@@ -156,11 +156,13 @@ export async function serve(options: ServeOptions): Promise<void> {
           Object.keys(params).some(key => key !== allowed && key !== "_meta") ||
           params._meta !== undefined && !plain(params._meta))) ||
           (byUri && typeof uri !== "string")) {
-        await error(id, ERROR.INVALID_PARAMS, `Invalid ${msg.method} parameters`);
+        const guidance = byUri ? "Send uri as a string and optional _meta as an object." :
+          "Omit params or send only _meta as an object.";
+        await error(id, ERROR.INVALID_PARAMS, `Invalid ${msg.method} parameters. ${guidance}`);
         return;
       }
       if (!byUri && cursor !== undefined) {
-        await error(id, ERROR.INVALID_PARAMS, `Unknown cursor ${JSON.stringify(cursor)}`);
+        await error(id, ERROR.INVALID_PARAMS, `Unknown cursor ${JSON.stringify(cursor)}. This method returns one page. Omit cursor.`);
         return;
       }
       let result: Record<string, unknown>;
@@ -172,11 +174,11 @@ export async function serve(options: ServeOptions): Promise<void> {
         else if (msg.method === "resources/list") result = { resources: catalog.map(skill => skill.listing) };
         else if (msg.method === "skills/get") {
           const entry = catalog.find(skill => skill.entry.uri === uri)?.entry;
-          if (!entry) { await error(id, ERROR.INVALID_PARAMS, `No skill is served at ${uri}`); return; }
+          if (!entry) { await error(id, ERROR.INVALID_PARAMS, `No skill is served at ${uri}. The URI may be unlisted, or the skill may have become invalid. Use a skill URI from skills/list or restart the server to see the validation error.`); return; }
           result = { skill: entry };
         } else {
           const contents = catalog.find(skill => skill.contents)?.contents;
-          if (!contents) { await error(id, ERROR.INVALID_PARAMS, `No resource is served at ${uri}`, { uri }); return; }
+          if (!contents) { await error(id, ERROR.INVALID_PARAMS, `No resource is served at ${uri}. The URI may be unlisted, or the skill may have become invalid. Use a resource URI from a skills/list entry or restart the server to see the validation error.`, { uri }); return; }
           result = { contents: [contents] };
         }
       }
