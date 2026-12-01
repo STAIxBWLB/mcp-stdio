@@ -194,7 +194,7 @@ type StartupCase = {
   prep?: (path: string) => Promise<unknown>;
   extra?: (dir: string) => Record<string, string>;
   resultBytes?: number;
-  message: string;
+  message: string | RegExp;
 };
 const startupCases: StartupCase[] = [
   { label: "missing frontmatter", prep: root => writeFile(join(root, "SKILL.md"), "# alpha"), message: "YAML frontmatter" },
@@ -211,7 +211,7 @@ const startupCases: StartupCase[] = [
   { label: "missing name", prep: root => writeFile(join(root, "SKILL.md"), "---\ndescription: Test\n---\n"), message: "frontmatter name" },
   { label: "missing description", prep: root => writeFile(join(root, "SKILL.md"), "---\nname: alpha\n---\n"), message: "frontmatter description" },
   { label: "invalid name", prep: root => writeFile(join(root, "SKILL.md"), "---\nname: Alpha\ndescription: Test\n---\n"), message: "lowercase" },
-  { label: "mismatched name", prep: root => writeFile(join(root, "SKILL.md"), "---\nname: beta\ndescription: Test\n---\n"), message: "directory name" },
+  { label: "mismatched name", prep: root => writeFile(join(root, "SKILL.md"), "---\nname: beta\ndescription: Test\n---\n"), message: 'frontmatter name "beta" must match the directory name "alpha". Set name to "alpha" in SKILL.md.' },
   { label: "symbolic link", prep: root => symlink("SKILL.md", join(root, "link")), message: "link is a symbolic link. Replace it with a regular file." },
   { label: "nested skill", prep: async root => { await mkdir(join(root, "nested")); await writeFile(join(root, "nested/SKILL.md"), ""); }, message: "nested nested/SKILL.md. Skills are served one level deep. Move it into its own skill directory." },
   { label: "file count", prep: async root => { for (let i = 0; i < 512; i++) await writeFile(join(root, String(i)), ""); }, message: "skill exceeds 512 files. Remove files or split the skill." },
@@ -223,7 +223,7 @@ const startupCases: StartupCase[] = [
   { label: "parent extra destination", extra: () => ({ "refs/../adapter.md": extra["references/adapter.md"] }), message: "invalid extra path" },
   { label: "hidden extra destination", extra: () => ({ "refs/.hidden/adapter.md": extra["references/adapter.md"] }), message: "invalid extra path" },
   { label: "relative extra source", extra: () => ({ "adapter.md": "adapter.md" }), message: "non-absolute" },
-  { label: "missing extra source", extra: dir => ({ "adapter.md": join(dir, "missing") }), message: "missing" },
+  { label: "missing extra source", extra: dir => ({ "adapter.md": join(dir, "missing") }), message: /skills\.extra entry "adapter\.md" source file is missing \(ENOENT:[^\n]+\)\. Set skills\.extra\["adapter\.md"\] to an existing readable file\./ },
   { label: "extra source directory", extra: dir => ({ "adapter.md": dir }), message: "adapter.md must be a regular file without a symbolic link. Replace it with a regular file." },
   { label: "extra Base64 payload", prep: root => writeFile(join(root, "../binary"), Buffer.alloc(193, 255)), extra: dir => ({ binary: join(dir, "binary") }), resultBytes: 256, message: "binary Base64 read payload exceeds resultBytes (256). Shrink the file or raise limits.resultBytes." },
 ];

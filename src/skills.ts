@@ -44,29 +44,29 @@ function order(a: { uri: string }, b: { uri: string }): number {
 function frontmatter(payload: File["payload"], name: string): Entry["frontmatter"] {
   const text = "text" in payload ? payload.text.replace(/^﻿/, "").replaceAll("\r\n", "\n") : "";
   const header = /^---\n([\s\S]*?)^---[\t ]*$/m.exec(text);
-  if (!header || header.index !== 0) throw new Error("SKILL.md must begin with YAML frontmatter");
+  if (!header || header.index !== 0) throw new Error("SKILL.md must begin with YAML frontmatter. Add the name and description between opening and closing --- lines.");
   let data: unknown;
   try {
     data = Bun.YAML.parse(header[1]!);
   } catch (error) {
     throw new Error(`SKILL.md frontmatter contains invalid YAML (${errorMessage(error)}). Fix the YAML between the --- lines.`, { cause: error });
   }
-  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("frontmatter must contain name and description");
+  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("frontmatter must contain name and description. Add both fields as YAML strings.");
   const { name: declared, description } = data as Record<string, unknown>;
   if (typeof declared !== "string" || declared.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(declared)) {
-    throw new Error("frontmatter name must contain 1–64 lowercase letters, digits and single hyphens");
+    throw new Error("frontmatter name must contain 1–64 lowercase letters, digits and single hyphens. Set name to a valid skill directory name.");
   }
-  if (declared !== name) throw new Error("frontmatter name must match the directory name");
+  if (declared !== name) throw new Error(`frontmatter name ${JSON.stringify(declared)} must match the directory name ${JSON.stringify(name)}. Set name to ${JSON.stringify(name)} in SKILL.md.`);
   if (typeof description !== "string" || !description || [...description].length > 1024) {
-    throw new Error("frontmatter description must contain 1–1024 characters");
+    throw new Error("frontmatter description must contain 1–1024 characters. Set description to a string within that limit.");
   }
   const { compatibility, metadata } = data as Record<string, unknown>;
   if (compatibility !== undefined && (typeof compatibility !== "string" || !compatibility || [...compatibility].length > 500)) {
-    throw new Error("frontmatter compatibility must contain 1–500 characters");
+    throw new Error("frontmatter compatibility must contain 1–500 characters. Shorten compatibility or remove the field.");
   }
   if (metadata !== undefined && (!metadata || typeof metadata !== "object" || Array.isArray(metadata) ||
       Object.values(metadata).some(value => typeof value !== "string"))) {
-    throw new Error("frontmatter metadata must map strings to strings");
+    throw new Error("frontmatter metadata must map strings to strings. Quote non-string values or remove them.");
   }
   const fields = { ...data, name: declared, description };
   try {
@@ -77,7 +77,7 @@ function frontmatter(payload: File["payload"], name: string): Entry["frontmatter
   return fields;
 }
 
-async function readSkillFile(path: string, relative: string, uri: string, remaining: number, resultBytes: number): Promise<File> {
+async function readFilePayload(path: string, relative: string, uri: string, remaining: number, resultBytes: number): Promise<File> {
   if (!(await lstat(path)).isFile()) throw new Error(`${relative} must be a regular file without a symbolic link. Replace it with a regular file.`);
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -108,6 +108,33 @@ async function readSkillFile(path: string, relative: string, uri: string, remain
   }
 }
 
+function filesystemError(error: unknown, subject: string, guidance: string): unknown {
+  if (!(error instanceof Error) || !("code" in error)) return error;
+  const cause = error.code === "ENOENT" ? "is missing" :
+    error.code === "EACCES" || error.code === "EPERM" ? "cannot be read because permission was denied" : "is unreadable";
+  return new Error(`${subject} ${cause} (${error.message}). ${guidance}`, { cause: error });
+}
+
+async function readSkillFile(path: string, relative: string, uri: string, remaining: number, resultBytes: number, extra = false) {
+  try {
+    return await readFilePayload(path, relative, uri, remaining, resultBytes);
+  } catch (error) {
+    const subject = extra ? `skills.extra entry ${JSON.stringify(relative)} source file` : `Skill file ${JSON.stringify(relative)}`;
+    const guidance = extra ? `Set skills.extra[${JSON.stringify(relative)}] to an existing readable file.` :
+      "Check that the file exists and is readable.";
+    throw filesystemError(error, subject, guidance);
+  }
+}
+
+async function listSkillDirectory(path: string, label: string, guidance: string) {
+  try {
+    if (!(await lstat(path)).isDirectory()) throw new Error(`${label} must be a directory without a symbolic link. ${guidance}`);
+    return await readdir(path, { withFileTypes: true });
+  } catch (error) {
+    throw filesystemError(error, label, guidance);
+  }
+}
+
 function parentPaths(relative: string): string[] {
   const parts = relative.split("/");
   return parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join("/"));
@@ -126,24 +153,23 @@ function toUri(name: string, path: string): string {
   return `skill://${name}/${path.replaceAll(/[^\w!$&'()*+,.:;=@[\]|~/-]/gu, encodeURIComponent)}`;
 }
 
-async function readSkill(root: string, name: string, extra: Record<string, string>, resultBytes: number, retain?: string) {
+async function readSkill(root: string, children: Awaited<ReturnType<typeof listSkillDirectory>>, name: string, extra: Record<string, string>, resultBytes: number, retain?: string) {
   const files = new Map<string, Omit<File, "payload"> & { payload?: File["payload"] }>();
   const directories = new Set<string>();
   let bytes = 0;
-  const add = async (relative: string, path: string) => {
+  const add = async (relative: string, path: string, isExtra = false) => {
     if (files.has(relative) || directories.has(relative) ||
         parentPaths(relative).some(parent => files.has(parent))) {
       throw new Error(`extra path ${relative} collides with a skill path. Remove ${relative} from the skill or from extra.`);
     }
     if (files.size === MAX_FILES) throw new Error("skill exceeds 512 files. Remove files or split the skill.");
     const uri = toUri(name, relative);
-    const { payload, ...file } = await readSkillFile(path, relative, uri, MAX_BYTES - bytes, resultBytes);
+    const { payload, ...file } = await readSkillFile(path, relative, uri, MAX_BYTES - bytes, resultBytes, isExtra);
     bytes += file.size;
     files.set(relative, { ...file, ...(relative === MANIFEST || uri === retain ? { payload } : {}) });
   };
-  const walk = async (dir: string, prefix: string) => {
-    if (!(await lstat(dir)).isDirectory()) throw new Error(`${prefix || name} must be a directory without a symbolic link. Replace it with a regular directory.`);
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
+  const walk = async (entries: Awaited<ReturnType<typeof listSkillDirectory>>, dir: string, prefix: string) => {
+    for (const entry of entries) {
       if (entry.name.startsWith(".")) continue;
       const path = join(dir, entry.name);
       const relative = prefix + entry.name;
@@ -151,14 +177,15 @@ async function readSkill(root: string, name: string, extra: Record<string, strin
       if (relative !== MANIFEST && entry.name === MANIFEST) throw new Error(`nested ${relative}. Skills are served one level deep. Move it into its own skill directory.`);
       if (entry.isDirectory()) {
         directories.add(relative);
-        await walk(path, relative + "/");
+        const children = await listSkillDirectory(path, `Skill directory ${JSON.stringify(relative)}`, "Check that it exists and is readable without a symbolic link.");
+        await walk(children, path, relative + "/");
       } else await add(relative, path);
     }
   };
-  await walk(root, "");
+  await walk(children, root, "");
   for (const [relative, path] of Object.entries(extra)) {
     extraDestination(relative, path);
-    await add(relative, path);
+    await add(relative, path, true);
     for (const parent of parentPaths(relative)) directories.add(parent);
   }
   const manifest = files.get(MANIFEST);
@@ -182,11 +209,10 @@ export async function scanSkills(options: SkillsOptions, resultBytes: number, st
   const skills: Awaited<ReturnType<typeof readSkill>>[] = [];
   let items;
   try {
-    if (!isAbsolute(options.dir)) throw new Error("skills.dir must be an absolute path");
-    if (!(await lstat(options.dir)).isDirectory()) throw new Error("must be a directory without a symbolic link");
-    items = await readdir(options.dir, { withFileTypes: true });
+    if (!isAbsolute(options.dir)) throw new Error("skills.dir must be an absolute path. Set it to the full path of the skills directory.");
+    items = await listSkillDirectory(options.dir, "skills.dir", "Set skills.dir to an existing readable directory without a symbolic link.");
   } catch (error) {
-    if (strict) throw new Error(`Skills directory: ${errorMessage(error)}. Set skills.dir to an existing readable directory without a symbolic link.`, { cause: error });
+    if (strict) throw new Error(`Skills directory: ${errorMessage(error)}`, { cause: error });
     return skills;
   }
   for (const item of items) {
@@ -194,9 +220,10 @@ export async function scanSkills(options: SkillsOptions, resultBytes: number, st
     const root = join(options.dir, item.name);
     try {
       if (item.isSymbolicLink()) throw new Error("is a symbolic link. Replace it with a regular directory or remove it.");
-      if (!item.isDirectory() || !(await readdir(root)).includes(MANIFEST)) continue;
-      if (uri !== undefined && !uri.startsWith(`skill://${item.name}/`)) continue;
-      skills.push(await readSkill(root, item.name, options.extra ?? {}, resultBytes, uri));
+      if (!item.isDirectory() || (uri !== undefined && !uri.startsWith(`skill://${item.name}/`))) continue;
+      const children = await listSkillDirectory(root, "Skill directory", "Check that it exists and is readable without a symbolic link.");
+      if (!children.some(entry => entry.name === MANIFEST)) continue;
+      skills.push(await readSkill(root, children, item.name, options.extra ?? {}, resultBytes, uri));
     } catch (error) {
       if (strict) throw new Error(`Skill ${JSON.stringify(item.name)}: ${errorMessage(error)}`, { cause: error });
     }
@@ -205,7 +232,7 @@ export async function scanSkills(options: SkillsOptions, resultBytes: number, st
     try {
       for (const [relative, source] of Object.entries(options.extra ?? {})) {
         extraDestination(relative, source);
-        await readSkillFile(source, relative, "", MAX_BYTES, resultBytes);
+        await readSkillFile(source, relative, "", MAX_BYTES, resultBytes, true);
       }
     } catch (error) {
       throw new Error(`Skills directory: ${errorMessage(error)}`, { cause: error });
