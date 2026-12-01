@@ -196,27 +196,33 @@ const startupCases: StartupCase[] = [
   { label: "missing description", prep: root => writeFile(join(root, "SKILL.md"), "---\nname: alpha\n---\n"), message: "frontmatter description" },
   { label: "invalid name", prep: root => writeFile(join(root, "SKILL.md"), "---\nname: Alpha\ndescription: Test\n---\n"), message: "lowercase" },
   { label: "mismatched name", prep: root => writeFile(join(root, "SKILL.md"), "---\nname: beta\ndescription: Test\n---\n"), message: "directory name" },
-  { label: "symbolic link", prep: root => symlink("SKILL.md", join(root, "link")), message: "symbolic link" },
-  { label: "nested skill", prep: async root => { await mkdir(join(root, "nested")); await writeFile(join(root, "nested/SKILL.md"), ""); }, message: "nested" },
-  { label: "file count", prep: async root => { for (let i = 0; i < 512; i++) await writeFile(join(root, String(i)), ""); }, message: "512 files" },
-  { label: "total bytes", prep: async root => { const path = join(root, "sparse"); await writeFile(path, ""); await truncate(path, 16 * 1024 * 1024 + 1); }, message: "16 MiB" },
-  { label: "text payload", prep: root => writeFile(join(root, "note.txt"), "a".repeat(257)), resultBytes: 256, message: "read payload exceeds resultBytes" },
-  { label: "Base64 payload", prep: root => writeFile(join(root, "binary"), Buffer.alloc(193, 255)), resultBytes: 256, message: "Base64 read payload exceeds resultBytes" },
-  { label: "extra collision", extra: () => ({ "SKILL.md": extra["references/adapter.md"] }), message: "collides" },
+  { label: "symbolic link", prep: root => symlink("SKILL.md", join(root, "link")), message: "link is a symbolic link. Replace it with a regular file." },
+  { label: "nested skill", prep: async root => { await mkdir(join(root, "nested")); await writeFile(join(root, "nested/SKILL.md"), ""); }, message: "nested nested/SKILL.md. Skills are served one level deep. Move it into its own skill directory." },
+  { label: "file count", prep: async root => { for (let i = 0; i < 512; i++) await writeFile(join(root, String(i)), ""); }, message: "skill exceeds 512 files. Remove files or split the skill." },
+  { label: "total bytes", prep: async root => { const path = join(root, "sparse"); await writeFile(path, ""); await truncate(path, 16 * 1024 * 1024 + 1); }, message: "skill exceeds 16 MiB. Remove files or split the skill." },
+  { label: "text payload", prep: root => writeFile(join(root, "note.txt"), "a".repeat(257)), resultBytes: 256, message: "note.txt read payload exceeds resultBytes (256). Shrink the file or raise limits.resultBytes." },
+  { label: "Base64 payload", prep: root => writeFile(join(root, "binary"), Buffer.alloc(193, 255)), resultBytes: 256, message: "binary Base64 read payload exceeds resultBytes (256). Shrink the file or raise limits.resultBytes." },
+  { label: "extra collision", extra: () => ({ "SKILL.md": extra["references/adapter.md"] }), message: "extra path SKILL.md collides with a skill path. Remove SKILL.md from the skill or from extra." },
   { label: "absolute extra destination", extra: () => ({ "/adapter.md": extra["references/adapter.md"] }), message: "invalid extra path" },
   { label: "parent extra destination", extra: () => ({ "refs/../adapter.md": extra["references/adapter.md"] }), message: "invalid extra path" },
   { label: "hidden extra destination", extra: () => ({ "refs/.hidden/adapter.md": extra["references/adapter.md"] }), message: "invalid extra path" },
   { label: "relative extra source", extra: () => ({ "adapter.md": "adapter.md" }), message: "non-absolute" },
   { label: "missing extra source", extra: dir => ({ "adapter.md": join(dir, "missing") }), message: "missing" },
-  { label: "extra source directory", extra: dir => ({ "adapter.md": dir }), message: "regular file" },
-  { label: "extra Base64 payload", prep: root => writeFile(join(root, "../binary"), Buffer.alloc(193, 255)), extra: dir => ({ binary: join(dir, "binary") }), resultBytes: 256, message: "Base64 read payload exceeds resultBytes" },
+  { label: "extra source directory", extra: dir => ({ "adapter.md": dir }), message: "adapter.md must be a regular file without a symbolic link. Replace it with a regular file." },
+  { label: "extra Base64 payload", prep: root => writeFile(join(root, "../binary"), Buffer.alloc(193, 255)), extra: dir => ({ binary: join(dir, "binary") }), resultBytes: 256, message: "binary Base64 read payload exceeds resultBytes (256). Shrink the file or raise limits.resultBytes." },
 ];
 
 test.each(startupCases)("refuses $label before reading stdio", async ({ prep, extra: extraFor, resultBytes, message }) => {
   await withFixture(async dir => {
     await prep?.(join(dir, "alpha"));
     const result = serve({ ...options, skills: { dir, extra: extraFor?.(dir) }, limits: { resultBytes } });
-    await expect(result).rejects.toThrow(/Skill "alpha"/);
+    await expect(result).rejects.toThrow(/^Skill "alpha": (?!Error:)/);
     await expect(result).rejects.toThrow(message);
   });
+});
+
+
+test("startup faults with the root use the directory prefix", async () => {
+  await expect(serve({ ...options, skills: { dir: "relative" } }))
+    .rejects.toThrow(/^Skills directory: skills.dir must be an absolute path\./);
 });
