@@ -4,6 +4,7 @@ import type { Readable, Writable } from "node:stream";
 import { readFrames } from "./framing.ts";
 import { initialize, PROTOCOL_VERSIONS, STATELESS_VERSION } from "./initialize.ts";
 import { argumentError, outputError, schemaError } from "./validator.ts";
+import { scanSkills, SKILL_CAPABILITIES, type SkillsOptions } from "./skills.ts";
 import { writeConfirmed } from "./write-confirmed.ts";
 
 export const ERROR = { PARSE_ERROR: -32700, INVALID_REQUEST: -32600, METHOD_NOT_FOUND: -32601, INTERNAL_ERROR: -32603, INVALID_PARAMS: -32602, NOT_INITIALIZED: -32002, UNSUPPORTED_PROTOCOL_VERSION: -32022 } as const;
@@ -40,6 +41,7 @@ export interface ServeOptions {
   tools: readonly Tool[]; handlers: Record<string, Handler>;
   input?: Readable; output?: Writable; close?: () => void | Promise<void>;
   limits?: { frameBytes?: number; resultBytes?: number; defaultStringLength?: number; toolFrameBytes?: (name: string) => number | undefined };
+  skills?: SkillsOptions;
   listCache?: { ttlMs: number; cacheScope: "private" | "public" };
   failureText?: (error: unknown) => string | undefined;
   onEmitted?: (tool: string, id: string | number, value: unknown) => void | Promise<void>;
@@ -63,6 +65,9 @@ export async function serve(options: ServeOptions): Promise<void> {
   }
   const input = options.input ?? process.stdin, output = options.output ?? process.stdout;
   const frameBytes = options.limits?.frameBytes ?? 65_536, resultBytes = options.limits?.resultBytes ?? 262_144;
+  const skills = options.skills;
+  if (skills) await scanSkills(skills, resultBytes, true);
+  const capabilities = { tools: { listChanged: false }, ...(skills ? SKILL_CAPABILITIES : {}) };
   let phase: "new" | "initializing" | "ready" = "new";
   let protocolVersion: (typeof PROTOCOL_VERSIONS)[number] | undefined;
   let stateless = false;
@@ -119,7 +124,7 @@ export async function serve(options: ServeOptions): Promise<void> {
         }
         await send({ jsonrpc: "2.0", id, result: complete({
           supportedVersions: [STATELESS_VERSION],
-          capabilities: { tools: { listChanged: false } },
+          capabilities,
           ...(options.instructions === undefined ? {} : { instructions: options.instructions }),
           ...NO_CACHE,
         }) });
@@ -131,6 +136,7 @@ export async function serve(options: ServeOptions): Promise<void> {
     if (msg.method === "initialize") {
       const result = initialize(msg.params, options.name, options.version, options.instructions);
       if (phase !== "new" || !result) { await error(id, ERROR.INVALID_PARAMS, "Invalid initialization"); return; }
+      if (skills) result.capabilities = capabilities;
       protocolVersion = result.protocolVersion;
       phase = "initializing"; await send({ jsonrpc: "2.0", id, result }); return;
     }
@@ -139,6 +145,45 @@ export async function serve(options: ServeOptions): Promise<void> {
       if (params !== undefined && params !== null && (!plain(params) || Object.keys(params).some(key => key !== "cursor" && key !== "_meta") || params.cursor !== undefined && params.cursor !== null || !modern && params._meta !== undefined && !plain(params._meta))) { await error(id, ERROR.INVALID_PARAMS, "Invalid tool listing arguments"); return; }
       const result = { tools: options.tools };
       await send({ jsonrpc: "2.0", id, result: modern ? complete({ ...result, ...(options.listCache ?? NO_CACHE) }) : result });
+      return;
+    }
+    if (skills && ["skills/list", "skills/get", "resources/list", "resources/read", "resources/templates/list"].includes(msg.method)) {
+      const byUri = msg.method === "skills/get" || msg.method === "resources/read";
+      const uri = plain(params) ? params.uri : undefined;
+      const cursor = plain(params) ? params.cursor : undefined;
+      const allowed = byUri ? "uri" : "cursor";
+      if ((params !== undefined && (!plain(params) ||
+          Object.keys(params).some(key => key !== allowed && key !== "_meta") ||
+          params._meta !== undefined && !plain(params._meta))) ||
+          (byUri && typeof uri !== "string")) {
+        const guidance = byUri ? "Send uri as a string and optional _meta as an object." :
+          "Omit params or send only _meta as an object.";
+        await error(id, ERROR.INVALID_PARAMS, `Invalid ${msg.method} parameters. ${guidance}`);
+        return;
+      }
+      if (!byUri && cursor !== undefined) {
+        await error(id, ERROR.INVALID_PARAMS, `Unknown cursor ${JSON.stringify(cursor)}. This method returns one page. Omit cursor.`);
+        return;
+      }
+      let result: Record<string, unknown>;
+      if (msg.method === "resources/templates/list") {
+        result = { resourceTemplates: [{ name: "io.modelcontextprotocol/skills", uriTemplate: "skill://{+path}" }] };
+      } else {
+        const catalog = await scanSkills(skills, resultBytes, false, byUri ? uri as string : undefined);
+        if (msg.method === "skills/list") result = { skills: catalog.map(skill => skill.entry) };
+        else if (msg.method === "resources/list") result = { resources: catalog.map(skill => skill.listing) };
+        else if (msg.method === "skills/get") {
+          const entry = catalog.find(skill => skill.entry.uri === uri)?.entry;
+          if (!entry) { await error(id, ERROR.INVALID_PARAMS, `No skill is served at ${uri}. The URI may be unlisted, or the skill may have become invalid. Use a skill URI from skills/list or restart the server to see the validation error.`); return; }
+          result = { skill: entry };
+        } else {
+          const contents = catalog.find(skill => skill.contents)?.contents;
+          if (!contents) { await error(id, ERROR.INVALID_PARAMS, `No resource is served at ${uri}. The URI may be unlisted, or the skill may have become invalid. Use a resource URI from a skills/list entry or restart the server to see the validation error.`, { uri }); return; }
+          result = { contents: [contents] };
+        }
+      }
+      const cache = !byUri && msg.method !== "resources/templates/list" ? options.listCache ?? NO_CACHE : NO_CACHE;
+      await send({ jsonrpc: "2.0", id, result: modern ? complete({ ...result, ...cache }) : result });
       return;
     }
     if (msg.method !== "tools/call") { await error(id, ERROR.METHOD_NOT_FOUND, "Method not found"); return; }

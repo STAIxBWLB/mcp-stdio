@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { SKILL_CAPABILITIES } from "./skills.ts";
 import { OPAQUE_FAILURE } from "./messages.ts";
 import { readFile } from "node:fs/promises";
 import { Readable, Writable } from "node:stream";
@@ -33,7 +35,7 @@ export async function runConformance(options: Omit<ServeOptions, "input" | "outp
   const response = (id: number | null, result: unknown) => line({ jsonrpc: "2.0", id, result });
   const err = (id: number | null, code: number, message: string) => line({ jsonrpc: "2.0", id, error: { code, message } });
   const ready = request(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: {} }) + line({ jsonrpc: "2.0", method: "notifications/initialized" });
-  const initializeResponse = (protocolVersion: string) => response(1, { protocolVersion, capabilities: { tools: { listChanged: false } }, serverInfo: { name: options.name, version: options.version }, ...(options.instructions === undefined ? {} : { instructions: options.instructions }) });
+  const initializeResponse = (protocolVersion: string) => response(1, { protocolVersion, capabilities: { tools: { listChanged: false }, ...(options.skills ? SKILL_CAPABILITIES : {}) }, serverInfo: { name: options.name, version: options.version }, ...(options.instructions === undefined ? {} : { instructions: options.instructions }) });
   const initialized = initializeResponse("2025-06-18");
   const frameBytes = options.limits?.frameBytes ?? 65_536;
   const resultBytes = options.limits?.resultBytes ?? 262_144;
@@ -89,6 +91,7 @@ export async function runConformance(options: Omit<ServeOptions, "input" | "outp
       const message = JSON.parse(row);
       const result = message.result;
       const serverInfo = { name: options.name, version: options.version };
+      if (result?.capabilities && options.skills) Object.assign(result.capabilities, SKILL_CAPABILITIES);
       if (result?.serverInfo) result.serverInfo = serverInfo;
       if (result?._meta) result._meta["io.modelcontextprotocol/serverInfo"] = serverInfo;
       if (result?.tools && options.listCache) {
@@ -115,6 +118,49 @@ export async function runConformance(options: Omit<ServeOptions, "input" | "outp
     const current = observes ? { ...selected, onEmitted: async (tool: string, id: string | number, value: unknown) => { observed++; await selected.onEmitted?.(tool, id, value); } } : selected;
     results.push(...await runTranscripts([item], current));
     if (observes) results.push({ id: `${item.id}-observation`, expected: "1", actual: String(observed), passed: observed === 1 });
+  }
+  if (options.skills) {
+    const capture = async (input: string) => {
+      const [result] = await runTranscripts([{ id: "skills", input: ready + input, output: "" }], options);
+      return result!.actual.trimEnd().split("\n").map(row => JSON.parse(row));
+    };
+    const [init, list] = await capture(request(2, "skills/list"));
+    const same = (id: string, expected: unknown, actual: unknown) => {
+      const want = JSON.stringify(expected) ?? "", got = JSON.stringify(actual) ?? "";
+      results.push({ id, expected: want, actual: got, passed: want === got });
+    };
+    same("skills-capabilities", SKILL_CAPABILITIES, {
+      resources: init.result?.capabilities?.resources,
+      extensions: init.result?.capabilities?.extensions,
+    });
+    const entries = list.result?.skills;
+    same("skills-list", true, Array.isArray(entries));
+    if (Array.isArray(entries)) {
+      const checks: ((message: { result?: Record<string, unknown> }) => void)[] = [];
+      let input = "";
+      for (const entry of entries) {
+        input += request(checks.length + 2, "skills/get", { uri: entry.uri });
+        checks.push(message => same(`skills-get:${entry.uri}`, entry, message.result?.skill));
+        same(`skills-manifest:${entry.uri}`, true, Array.isArray(entry.resources) &&
+          entry.resources.some((resource: { uri: string }) => resource.uri === entry.uri));
+        for (const resource of entry.resources ?? []) {
+          input += request(checks.length + 2, "resources/read", { uri: resource.uri });
+          checks.push(message => {
+            const contents = message.result?.contents;
+            const content = Array.isArray(contents) && contents[0];
+            const bytes = typeof content?.text === "string" ? Buffer.from(content.text) :
+              typeof content?.blob === "string" ? Buffer.from(content.blob, "base64") : undefined;
+            same(`skills-read:${resource.uri}`, [resource.uri, resource.size, resource.digest], bytes && [
+              content.uri, bytes.length, "sha256:" + createHash("sha256").update(bytes).digest("hex"),
+            ]);
+          });
+        }
+      }
+      if (checks.length) {
+        const [, ...responses] = await capture(input);
+        checks.forEach((check, index) => check(responses[index] ?? {}));
+      }
+    }
   }
   return results;
 }
