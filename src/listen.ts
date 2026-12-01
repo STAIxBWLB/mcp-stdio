@@ -99,7 +99,7 @@ function createConnection(socket: Bun.Socket<Connection | undefined>): Connectio
   function flush() {
     const write = pending;
     if (!write) return;
-    const sent = socket.write(write.bytes, write.offset);
+    const sent = socket.write(write.bytes, write.offset, write.bytes.length - write.offset);
     if (sent >= 0) write.offset += sent;
     if (sent >= 0 && write.offset < write.bytes.length) return;
     pending = undefined;
