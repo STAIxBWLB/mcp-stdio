@@ -3,9 +3,9 @@ import { once } from "node:events";
 import { access, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { listen, runConformance, runTranscripts, type Handler, type ListenOptions, type SessionContext } from "../src/index.ts";
-import { startListener } from "../src/listen.ts";
+import { bindAlias, startListener } from "../src/listen.ts";
 
 const defaults = { name: "fixture", version: "1", tools: [], handlers: {} };
 const hello = (cwd = "/fixture", env: Record<string, string> = {}) => line({
@@ -54,6 +54,16 @@ function nextResponse(socket: Socket) {
     socket.once("close", closed);
   });
 }
+
+test("skips an alias that differs from the requested socket name only by case", async () => {
+  await withPath(async path => {
+    const candidates = ["S", "T"];
+    let generated = 0;
+    const alias = bindAlias(path, () => Buffer.from(candidates[generated++] + "AAA", "base64url"));
+    expect(alias).toBe(join(dirname(path), "T"));
+    expect(generated).toBe(2);
+  });
+});
 
 test("real same-user connections replay the stdio protocol over a socket", async () => {
   const results = await runConformance(defaults, "socket");

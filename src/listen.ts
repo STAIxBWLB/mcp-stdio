@@ -135,15 +135,15 @@ function unlinkOwnedSocket(path: string, bound: ReturnType<typeof socketIdentity
   if (bound && current?.isSocket() && current.dev === bound.dev && current.ino === bound.ino) unlinkSync(path);
 }
 
-function bindAlias(path: string): string {
+export function bindAlias(path: string, bytes: (length: number) => Buffer = randomBytes): string {
   // Bun removes its bind path on stop even if the directory entry was replaced.
   // Give Bun a disposable name and publish the socket inode without overwriting the caller's path.
   const name = basename(path), parent = dirname(path);
   const length = Math.min(Buffer.byteLength(name), 12);
   for (let attempt = 0; attempt < 8; attempt++) {
-    const candidate = randomBytes(9).toString("base64url").slice(0, length);
+    const candidate = bytes(9).toString("base64url").slice(0, length);
     const alias = parent + "/" + candidate;
-    if (candidate !== name && !socketIdentity(alias)) return alias;
+    if (candidate.toLowerCase() !== name.toLowerCase() && !socketIdentity(alias)) return alias;
   }
   throw new Error("Could not reserve a temporary socket name. Choose a socket path in a directory with room for another entry.");
 }
