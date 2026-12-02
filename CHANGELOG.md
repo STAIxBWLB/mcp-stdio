@@ -4,6 +4,10 @@ All notable changes to `@staix/mcp-stdio` are recorded here. The format follows 
 
 ## [Unreleased]
 
+### Fixed
+
+- Reject temporary Unix socket aliases that differ from the requested name only by case, preventing intermittent listener startup failures on case-insensitive filesystems (#32).
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
