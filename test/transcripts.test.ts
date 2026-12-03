@@ -37,18 +37,21 @@ function normalizeRecordedTools(tools: ServeOptions["tools"]): ServeOptions["too
 for (const file of readdirSync("fixtures/v1").filter(name => name.endsWith(".jsonl"))) {
   test.each(["stdio", "socket"] as const)(`${file} over %s`, async (transport: TranscriptTransport) => {
     const cases = readFileSync(`fixtures/v1/${file}`, "utf8").trim().split("\n").map(line => JSON.parse(line) as TranscriptCase & { packageOutput?: string; tools?: ServeOptions["tools"]; frameBytes?: number; handlerNames?: string[]; fixtureKind?: string; resultBytes?: number; limitText?: string });
-    const names: Record<string, [string, string]> = { "agent-mem.jsonl": ["amem", "fixture"], "vault-mem.jsonl": ["vault-mem", "fixture"], "agent-research.jsonl": ["agent-research", "fixture"], "agent-decide.jsonl": ["adec", "0.0.0"] };
+    const names: Record<string, [string, string]> = { "agent-mem.jsonl": ["amem", "fixture"], "vault-mem.jsonl": ["vault-mem", "fixture"], "agent-research.jsonl": ["agent-research", "fixture"], "agent-decide.jsonl": ["adec", "0.0.0"], "agent-review.jsonl": ["arev", "0.14.0"] };
     const identity = names[file.replace(/-(protocol|handler)\.jsonl$/, ".jsonl")];
     const copyLimits: Record<string, { frameBytes: number; resultBytes: number }> = {
       "amem": { frameBytes: 65_536, resultBytes: 262_144 },
       "vault-mem": { frameBytes: 65_536, resultBytes: 262_144 },
       "agent-research": { frameBytes: 131_072, resultBytes: 2_097_152 },
       "adec": { frameBytes: 1_048_576, resultBytes: Infinity },
+      "arev": { frameBytes: 65_536, resultBytes: 262_144 },
     };
+    // Recorded from the released `arev mcp`, which sends instructions on initialize.
+    const instructions = identity?.[0] === "arev" ? "arev is deterministic review tooling. Build a packet, read its brief, record the report you wrote, settle findings, then gate the head. accepted findings, arev record --light and arev gate --post are CLI-only." : undefined;
     const skillsDir = resolve("fixtures/v1/skills");
     const skillsOptions = { ...base, tools: [], handlers: {}, limits: undefined,
       skills: { dir: skillsDir, extra: { "references/adapter.md": resolve(skillsDir, "_shared/adapter.md") } } };
-    const options = file.endsWith("-skills.jsonl") ? skillsOptions : identity ? { ...base, name: identity[0], version: identity[1], limits: copyLimits[identity[0]] } : base;
+    const options = file.endsWith("-skills.jsonl") ? skillsOptions : identity ? { ...base, name: identity[0], version: identity[1], limits: copyLimits[identity[0]], instructions } : base;
     const versioned = file === "2026-07-28.jsonl";
     for (const item of cases) {
       const handlers = item.fixtureKind ? { fixture: item.fixtureKind === "handler-throw" ? () => { throw Error("fixture failure"); } : item.fixtureKind === "handler-oversize" ? () => "x".repeat(item.resultBytes! + 1) : () => ({ ok: true }) } : item.handlerNames ? Object.fromEntries(item.handlerNames.map(name => [name, () => ({})])) : options.handlers;
