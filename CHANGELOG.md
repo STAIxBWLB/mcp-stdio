@@ -4,6 +4,10 @@ All notable changes to `@staix/mcp-stdio` are recorded here. The format follows 
 
 ## [Unreleased]
 
+### Added
+
+- `fixtures/v1/agent-review.jsonl` and `agent-review-protocol.jsonl`, recorded from the released `arev mcp` of `@staix/agent-review` 0.14.0 with `scripts/record-agent-review.ts`, so consumers that vendor transcripts by tag can replay arev (#35).
+
 ## [1.2.1] - 2026-12-02
 
 ### Fixed
