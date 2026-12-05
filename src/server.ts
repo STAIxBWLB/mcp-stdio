@@ -50,13 +50,21 @@ declare const imageResultBrand: unique symbol;
 export interface ToolResultWithImages<T> {
   readonly [imageResultBrand]: T;
 }
-const imageResults = new WeakMap<object, { value: unknown; images: readonly ToolImage[] }>();
+// A registry symbol so a marker made by another copy of this package is still recognized.
+// Bump the version suffix if the payload shape ever changes.
+const imageResultKey = Symbol.for("@staix/mcp-stdio.withImages.v1");
+type ImagePayload = { value: unknown; images: readonly ToolImage[] };
 
 /** Attach images after the JSON text of a tool result. */
 export function withImages<T>(value: T, images: readonly ToolImage[]): ToolResultWithImages<T> {
-  const marker = Object.freeze({}) as ToolResultWithImages<T>;
-  imageResults.set(marker, { value, images });
-  return marker;
+  return Object.freeze({ [imageResultKey]: { value, images } }) as unknown as ToolResultWithImages<T>;
+}
+
+function imagePayload(returned: unknown): ImagePayload | undefined {
+  if (!returned || typeof returned !== "object" || !Object.hasOwn(returned, imageResultKey)) return undefined;
+  const payload = (returned as Record<symbol, unknown>)[imageResultKey];
+  if (!payload || typeof payload !== "object") throw new Error("Build image results with withImages");
+  return payload as ImagePayload;
 }
 
 const imageMimeTypes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
@@ -74,8 +82,13 @@ function canonicalBase64(data: string): boolean {
 
 function imageBlocks(images: readonly ToolImage[], bytes: number, limit: number) {
   if (!Array.isArray(images) || images.length > 32) throw new Error("Pass an array of at most 32 images to withImages");
-  return Array.from(images, ({ data, mimeType }) => {
+  return Array.from(images, image => {
+    if (!image || typeof image !== "object") throw new Error("Pass { data, mimeType } objects to withImages");
+    const { data, mimeType } = image;
     if (!imageMimeTypes.has(mimeType)) throw new Error("Use image/png, image/jpeg, image/webp or image/gif for tool images");
+    if (typeof data === "string" ? data.length === 0 : data instanceof Uint8Array && data.byteLength === 0) {
+      throw new Error("Pass non-empty image data to withImages");
+    }
     if (typeof data === "string") {
       if (!canonicalBase64(data)) throw new Error("Pass canonical Base64 or a Uint8Array for tool image data");
       bytes += data.length;
@@ -289,7 +302,7 @@ export async function serveSession(
     let result: Record<string, unknown>, observedValue: unknown, succeeded = false;
     try {
       const returned = await handler(args as Record<string, unknown>, context);
-      const wrapped = returned && typeof returned === "object" ? imageResults.get(returned) : undefined;
+      const wrapped = imagePayload(returned);
       const value = wrapped ? wrapped.value : returned;
       const text = JSON.stringify(value);
       if (text === undefined) throw new Error("result unavailable");

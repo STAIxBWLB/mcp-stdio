@@ -163,6 +163,44 @@ test("image results enforce combined bytes and image validity before emission", 
   expect(observed).toEqual([value, plainValue]);
 });
 
+test("image entries name their fault and markers from another package copy are served", async () => {
+  const { serve, withImages } = await import("../src/index.ts");
+  const key = Symbol.for("@staix/mcp-stdio.withImages.v1");
+  const gif = { data: "Ag==", mimeType: "image/gif" };
+  const handlers: Record<string, () => unknown> = {
+    nullEntry: () => withImages(1, [null as never]),
+    numberEntry: () => withImages(1, [5 as never]),
+    emptyString: () => withImages(1, [{ ...gif, data: "" }]),
+    emptyBytes: () => withImages(1, [{ ...gif, data: new Uint8Array(0) }]),
+    badPayload: () => ({ [key]: null }),
+    foreign: () => Object.freeze({ [key]: { value: 1, images: [gif] } }),
+    stringKey: () => ({ "@staix/mcp-stdio.withImages.v1": { value: 1, images: [gif] } }),
+  };
+  const request = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: {} } },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    ...Object.keys(handlers).map((name, index) => ({ jsonrpc: "2.0", id: index + 2, method: "tools/call", params: { name } })),
+  ].map(item => JSON.stringify(item) + "\n").join("");
+  const writes: string[] = [];
+  const output = new Writable({ write(chunk, _encoding, callback) { writes.push(chunk.toString()); callback(); } });
+  await serve({ name: "fixture", version: "1", input: Readable.from([request]), output,
+    tools: Object.keys(handlers).map(name => ({ name, description: name, inputSchema: { type: "object", additionalProperties: false } })),
+    handlers,
+    failureText: error => (error as Error).message,
+  });
+  const [, ...results] = writes.map(line => JSON.parse(line).result);
+  const failure = (text: string) => ({ isError: true, content: [{ type: "text", text }] });
+  expect(results).toEqual([
+    failure("Pass { data, mimeType } objects to withImages"),
+    failure("Pass { data, mimeType } objects to withImages"),
+    failure("Pass non-empty image data to withImages"),
+    failure("Pass non-empty image data to withImages"),
+    failure("Build image results with withImages"),
+    { content: [{ type: "text", text: "1" }, { type: "image", data: "Ag==", mimeType: "image/gif" }] },
+    { content: [{ type: "text", text: JSON.stringify(handlers.stringKey!()) }] },
+  ]);
+});
+
 // agent-decide has no schema validator, so its original admission is unconditional.
 test("consumer schemas preserve recorded validator samples", async () => {
   const { samples, rows } = await Bun.file("test/schema-samples.json").json() as { samples: unknown[]; rows: { name: string; schema: unknown; results: boolean[]; accepted: unknown; originalAccepted: boolean }[] };
