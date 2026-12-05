@@ -4,6 +4,10 @@ All notable changes to `@staix/mcp-stdio` are recorded here. The format follows 
 
 ## [Unreleased]
 
+### Added
+
+- `withImages(value, images)` appends MCP image blocks after a tool's JSON text. The result byte limit includes every image's Base64 bytes (#38).
+
 ## [1.3.0] - 2026-12-03
 
 ### Added

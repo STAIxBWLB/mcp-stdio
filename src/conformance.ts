@@ -6,7 +6,7 @@ import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
-import { serve, newSessionContext, ResultTooLarge, type ServeOptions } from "./server.ts";
+import { serve, newSessionContext, ResultTooLarge, withImages, type ServeOptions } from "./server.ts";
 import { startListener } from "./listen.ts";
 
 /** A recorded request stream and its exact response stream. */
@@ -147,6 +147,17 @@ export async function runConformance(options: ReplayOptions, transport: Transcri
     }).join("");
     cases.push({ item: { ...item, output }, options: { ...fixtureOptions, tools: item.tools ?? fixtureOptions.tools } });
   }
+  const imageFixture = await readFile(new URL("../fixtures/v1/tool-results/images.jsonl", import.meta.url), "utf8");
+  const imageOptions: ReplayOptions = {
+    name: "fixture", version: "1",
+    tools: [{ name: "images", description: "Return images", inputSchema: schema, outputSchema: schema }],
+    handlers: { images: () => withImages({ text: "images" }, [
+      { data: Uint8Array.of(1, 2, 3), mimeType: "image/png" },
+      { data: "BA==", mimeType: "image/gif" },
+    ]) },
+  };
+  for (const entry of imageFixture.trimEnd().split("\n")) cases.push({ item: JSON.parse(entry), options: imageOptions });
+
   const results: TranscriptResult[] = [];
   for (const { item, options: selected } of cases) {
     let observed = 0;
