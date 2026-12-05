@@ -77,6 +77,16 @@ Declare `outputSchema` to return the handler's JSON value in `structuredContent`
 
 `serve` checks output schemas at startup with the same schema rules as input schemas. A handler result that fails output validation uses the existing tool failure response and `failureText` mapper. Output validation uses the bounds declared in the output schema. As in JSON Schema, omitted `additionalProperties` allows extra output fields. The configured result byte limit still applies to the serialized handler value.
 
+Wrap a handler's value with `withImages(value, images)` to append image blocks after the JSON text block.
+
+```ts
+import { withImages } from "@staix/mcp-stdio";
+
+const render = (png: Uint8Array) => withImages({ pages: 1 }, [{ data: png, mimeType: "image/png" }]);
+```
+
+Pass up to 32 images as `Uint8Array` values or canonical Base64 strings. Supported MIME types are `image/png`, `image/jpeg`, `image/webp` and `image/gif`. `limits.resultBytes` counts the UTF-8 bytes of the JSON text plus the Base64 bytes of all images. Invalid images use the handler failure path, and exceeding the limit raises `ResultTooLarge` through that same path. Output validation, `structuredContent` and `onEmitted` use the wrapped JSON value.
+
 To migrate a consumer, keep its tool definitions and handlers, pass its existing name, version, limits, instructions and safe failure mapping to `serve`, and remove its local loop and validator. Run the shared transcripts and preserve tests for the consumer's own tool behavior. For agent-decide, pass `limits: { resultBytes: Infinity }` to keep its current unbounded result behavior, and change the nested `question` and `request` schemas to include `additionalProperties: {}` so their existing fields remain accepted. Agent-mem can preserve its previous opaque wording through `failureText`. Review `fixtures/v1/DIVERGENCES.md` and the strict initialization and validation contract before migrating.
 
 ## Shared Unix socket sessions

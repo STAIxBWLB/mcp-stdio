@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { readdirSync, readFileSync } from "node:fs";
-import { ResultTooLarge, runTranscripts, type TranscriptCase, type ServeOptions, type TranscriptTransport } from "../src/index.ts";
+import { PROTOCOL_VERSIONS, ResultTooLarge, runTranscripts, type TranscriptCase, type ServeOptions, type TranscriptTransport } from "../src/index.ts";
 
 const schema = { type: "object", properties: { text: { type: "string" } }, additionalProperties: false };
 const tools = ["echo", "fail", "named", "large"].map(name => ({ name, description: name, inputSchema: schema }));
@@ -88,4 +88,14 @@ test("shared cases run with each consumer's options and tool schemas", async () 
     expect(JSON.parse(list!.actual).result).toMatchObject({ ttlMs: 500, cacheScope: "public" });
     for (const result of results) expect(result.actual, `${copy.name}:${result.id}`).toBe(result.expected);
   }
+});
+
+
+test.each(["stdio", "socket"] as const)("image result transcripts over %s", async transport => {
+  const results = await runTranscripts(base, transport);
+  const images = results.filter(result => result.id.endsWith("-tool-result-images"));
+  expect(images.map(result => result.id)).toEqual(
+    [...PROTOCOL_VERSIONS].sort().map(revision => `${revision}-tool-result-images`),
+  );
+  for (const result of images) expect(result.actual, result.id).toBe(result.expected);
 });

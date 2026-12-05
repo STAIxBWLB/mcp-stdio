@@ -2,8 +2,10 @@ import { expect, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
+const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
 const server = `
-import { serve } from "./src/index.ts";
+import { serve, withImages } from "./src/index.ts";
 
 await serve({
   name: "fixture",
@@ -19,9 +21,10 @@ await serve({
         additionalProperties: false,
       },
     },
+    { name: "images", description: "Return a PNG", inputSchema: { type: "object", additionalProperties: false } },
     { name: "status", description: "Return status", inputSchema: { type: "object", additionalProperties: false } },
   ],
-  handlers: { echo: args => args.text, status: () => "ok" },
+  handlers: { echo: args => args.text, images: () => withImages({ pages: 1 }, [{ data: Buffer.from("${png}", "base64"), mimeType: "image/png" }]), status: () => "ok" },
 });
 `;
 
@@ -42,11 +45,19 @@ test.each([
     await client.connect(transport);
     expect(client.getProtocolEra()).toBe(era);
     expect(client.getNegotiatedProtocolVersion()).toBe(revision);
-    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(["echo", "status"]);
+    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(["echo", "images", "status"]);
 
     const result = await client.callTool({ name: "echo", arguments: { text: "hello" } });
     expect(result.isError).not.toBe(true);
     expect(result.content).toEqual([{ type: "text", text: JSON.stringify("hello") }]);
+
+    const images = await client.callTool({ name: "images" });
+    expect(images.content).toHaveLength(2);
+    expect(images.content[0]).toEqual({ type: "text", text: '{"pages":1}' });
+    const page = images.content[1];
+    if (page?.type !== "image") throw new Error("Expected an image content block");
+    expect(page.mimeType).toBe("image/png");
+    expect(Buffer.from(page.data, "base64")).toEqual(Buffer.from(png, "base64"));
 
     const invalid = await client.callTool({ name: "echo", arguments: { text: 42 } });
     expect(invalid.isError).toBe(true);

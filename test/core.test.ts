@@ -120,6 +120,49 @@ test("observer runs only after a successful response write", async () => {
   expect(writes.join("")).not.toContain("sensitive");
 });
 
+test("image results enforce combined bytes and image validity before emission", async () => {
+  const { serve, ResultTooLarge, withImages } = await import("../src/index.ts");
+  const value = { text: "한" };
+  const text = JSON.stringify(value);
+  const png = { data: Uint8Array.of(99, 1, 99).subarray(1, 2), mimeType: "image/png" };
+  const gif = { data: "Ag==", mimeType: "image/gif" };
+  const plainValue = { content: [] };
+  const handlers = {
+    exact: () => withImages(value, [png, gif]),
+    tooLarge: () => withImages(value, [png, gif, png]),
+    mime: () => withImages(value, [{ ...png, mimeType: "image/svg+xml" }]),
+    noncanonical: () => withImages(value, [{ ...gif, data: "Ah==" }]),
+    unpadded: () => withImages(value, [{ ...gif, data: "Ag" }]),
+    garbage: () => withImages(value, [{ ...gif, data: "Ag!!" }]),
+    tooMany: () => withImages(value, Array(33).fill(png)),
+    plain: () => plainValue,
+  };
+  const request = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: {} } },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    ...Object.keys(handlers).map((name, index) => ({ jsonrpc: "2.0", id: index + 2, method: "tools/call", params: { name } })),
+  ].map(item => JSON.stringify(item) + "\n").join("");
+  const writes: string[] = [], observed: unknown[] = [];
+  const output = new Writable({ write(chunk, _encoding, callback) { writes.push(chunk.toString()); callback(); } });
+  await serve({ name: "fixture", version: "1", input: Readable.from([request]), output,
+    tools: Object.keys(handlers).map(name => ({ name, description: name, inputSchema: { type: "object", additionalProperties: false } })),
+    handlers,
+    limits: { resultBytes: Buffer.byteLength(text) + 8 },
+    failureText: error => error instanceof ResultTooLarge ? "too large" : "invalid image",
+    onEmitted: (_tool, _id, result) => { observed.push(result); },
+  });
+  const [, exact, tooLarge, ...rest] = writes.map(line => JSON.parse(line).result);
+  expect(exact.content).toEqual([
+    { type: "text", text },
+    { type: "image", data: "AQ==", mimeType: "image/png" },
+    { type: "image", data: "Ag==", mimeType: "image/gif" },
+  ]);
+  expect(tooLarge).toEqual({ isError: true, content: [{ type: "text", text: "too large" }] });
+  expect(rest.slice(0, -1)).toEqual(Array(5).fill({ isError: true, content: [{ type: "text", text: "invalid image" }] }));
+  expect(rest.at(-1)).toEqual({ content: [{ type: "text", text: JSON.stringify(plainValue) }] });
+  expect(observed).toEqual([value, plainValue]);
+});
+
 // agent-decide has no schema validator, so its original admission is unconditional.
 test("consumer schemas preserve recorded validator samples", async () => {
   const { samples, rows } = await Bun.file("test/schema-samples.json").json() as { samples: unknown[]; rows: { name: string; schema: unknown; results: boolean[]; accepted: unknown; originalAccepted: boolean }[] };

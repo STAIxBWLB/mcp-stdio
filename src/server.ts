@@ -42,6 +42,52 @@ export interface SessionContext {
   readonly env: Readonly<Record<string, string | undefined>>;
 }
 export type Handler = (args: Record<string, unknown>, context: SessionContext) => unknown | Promise<unknown>;
+export interface ToolImage {
+  readonly data: Uint8Array | string;
+  readonly mimeType: string;
+}
+declare const imageResultBrand: unique symbol;
+export interface ToolResultWithImages<T> {
+  readonly [imageResultBrand]: T;
+}
+const imageResults = new WeakMap<object, { value: unknown; images: readonly ToolImage[] }>();
+
+/** Attach images after the JSON text of a tool result. */
+export function withImages<T>(value: T, images: readonly ToolImage[]): ToolResultWithImages<T> {
+  const marker = Object.freeze({}) as ToolResultWithImages<T>;
+  imageResults.set(marker, { value, images });
+  return marker;
+}
+
+const imageMimeTypes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+
+function canonicalBase64(data: string): boolean {
+  if (data.length % 4 !== 0) return false;
+  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+  const end = data.length - padding;
+  // Padding is valid only when the unused low bits in the last sextet are zero.
+  if (padding === 2 && !/[AQgw]/.test(data.charAt(end - 1))) return false;
+  if (padding === 1 && !/[AEIMQUYcgkosw048]/.test(data.charAt(end - 1))) return false;
+  const invalid = /[^A-Za-z0-9+/]/.exec(data);
+  return invalid === null || invalid.index === end;
+}
+
+function imageBlocks(images: readonly ToolImage[], bytes: number, limit: number) {
+  if (!Array.isArray(images) || images.length > 32) throw new Error("Pass an array of at most 32 images to withImages");
+  return Array.from(images, ({ data, mimeType }) => {
+    if (!imageMimeTypes.has(mimeType)) throw new Error("Use image/png, image/jpeg, image/webp or image/gif for tool images");
+    if (typeof data === "string") {
+      if (!canonicalBase64(data)) throw new Error("Pass canonical Base64 or a Uint8Array for tool image data");
+      bytes += data.length;
+    } else {
+      if (!(data instanceof Uint8Array)) throw new Error("Pass canonical Base64 or a Uint8Array for tool image data");
+      bytes += 4 * Math.ceil(data.byteLength / 3);
+    }
+    if (bytes > limit) throw new ResultTooLarge(limit);
+    return { type: "image", data: typeof data === "string" ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString("base64"), mimeType };
+  });
+}
+
 export interface ServeOptions {
   name: string; version: string; instructions?: string;
   tools: readonly Tool[]; handlers: Record<string, Handler>;
@@ -242,10 +288,14 @@ export async function serveSession(
     }
     let result: Record<string, unknown>, observedValue: unknown, succeeded = false;
     try {
-      const value = await handler(args as Record<string, unknown>, context), text = JSON.stringify(value);
+      const returned = await handler(args as Record<string, unknown>, context);
+      const wrapped = returned && typeof returned === "object" ? imageResults.get(returned) : undefined;
+      const value = wrapped ? wrapped.value : returned;
+      const text = JSON.stringify(value);
       if (text === undefined) throw new Error("result unavailable");
-      if (Buffer.byteLength(text) > resultBytes) throw new ResultTooLarge(resultBytes);
-      result = { content: [{ type: "text", text }] };
+      const textBytes = Buffer.byteLength(text);
+      if (textBytes > resultBytes) throw new ResultTooLarge(resultBytes);
+      result = { content: [{ type: "text", text }, ...(wrapped ? imageBlocks(wrapped.images, textBytes, resultBytes) : [])] };
       if (definition.outputSchema !== undefined && revision >= "2025-06-18") {
         // Validate the JSON on the wire and reuse it so both content representations agree.
         const structuredContent: unknown = JSON.parse(text);
