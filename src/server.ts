@@ -57,7 +57,9 @@ type ImagePayload = { value: unknown; images: readonly ToolImage[] };
 
 /** Attach images after the JSON text of a tool result. */
 export function withImages<T>(value: T, images: readonly ToolImage[]): ToolResultWithImages<T> {
-  return Object.freeze({ [imageResultKey]: { value, images } }) as unknown as ToolResultWithImages<T>;
+  // Non-enumerable, so spreading or Object.assign never copies the marker into another result.
+  const marker = Object.defineProperty({}, imageResultKey, { value: { value, images } });
+  return Object.freeze(marker) as unknown as ToolResultWithImages<T>;
 }
 
 function imagePayload(returned: unknown): ImagePayload | undefined {

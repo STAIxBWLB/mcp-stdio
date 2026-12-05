@@ -175,6 +175,7 @@ test("image entries name their fault and markers from another package copy are s
     badPayload: () => ({ [key]: null }),
     foreign: () => Object.freeze({ [key]: { value: 1, images: [gif] } }),
     stringKey: () => ({ "@staix/mcp-stdio.withImages.v1": { value: 1, images: [gif] } }),
+    spread: () => ({ ...withImages(1, [gif]), extra: 2 }),
     proxy: () => new Proxy({ a: 1 }, { getOwnPropertyDescriptor: (target, property) => {
       if (typeof property === "symbol") throw new Error("symbol probe");
       return Reflect.getOwnPropertyDescriptor(target, property);
@@ -202,6 +203,7 @@ test("image entries name their fault and markers from another package copy are s
     failure("Image result payload is not an object; build image results with withImages"),
     { content: [{ type: "text", text: "1" }, { type: "image", data: "Ag==", mimeType: "image/gif" }] },
     { content: [{ type: "text", text: JSON.stringify(handlers.stringKey!()) }] },
+    { content: [{ type: "text", text: '{"extra":2}' }] },
     { content: [{ type: "text", text: '{"a":1}' }] },
   ]);
 });
