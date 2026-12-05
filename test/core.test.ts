@@ -215,6 +215,13 @@ test("image entries name their fault and markers from another package copy are s
   expect(symbolProbes).toBe(0);
 });
 
+test("the package imports when the global object is not extensible", () => {
+  const code = 'Object.preventExtensions(globalThis); const { withImages } = await import("./src/index.ts"); console.log(Object.isFrozen(withImages(1, [])));';
+  const run = Bun.spawnSync([process.execPath, "-e", code], { cwd: new URL("..", import.meta.url).pathname });
+  expect(run.stdout.toString().trim()).toBe("true");
+  expect(run.exitCode).toBe(0);
+});
+
 // agent-decide has no schema validator, so its original admission is unconditional.
 test("consumer schemas preserve recorded validator samples", async () => {
   const { samples, rows } = await Bun.file("test/schema-samples.json").json() as { samples: unknown[]; rows: { name: string; schema: unknown; results: boolean[]; accepted: unknown; originalAccepted: boolean }[] };

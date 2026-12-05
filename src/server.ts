@@ -51,12 +51,20 @@ export interface ToolResultWithImages<T> {
   readonly [imageResultBrand]: T;
 }
 type ImagePayload = { value: unknown; images: readonly ToolImage[] };
-// One WeakMap per process, found through the global symbol registry, so a marker made by any
+// One WeakMap per realm, found through the global symbol registry, so a marker made by any
 // copy of this package (1.4.1 or newer) is recognized by every other. A WeakMap lookup never
 // touches the handler's value, so proxies and plain objects serialize exactly as before.
 // Bump the version suffix if the payload shape ever changes.
-const imageResults = ((globalThis as unknown as Record<symbol, WeakMap<object, ImagePayload> | undefined>)
-  [Symbol.for("@staix/mcp-stdio.imageResults.v1")] ??= new WeakMap());
+const imageResults = ((): WeakMap<object, ImagePayload> => {
+  const global = globalThis as unknown as Record<symbol, unknown>, key = Symbol.for("@staix/mcp-stdio.imageResults.v1");
+  try {
+    if (!(global[key] instanceof WeakMap)) global[key] = new WeakMap();
+    return global[key] as WeakMap<object, ImagePayload>;
+  } catch {
+    // A frozen or sealed global still imports; package copies then keep separate registries.
+    return new WeakMap();
+  }
+})();
 
 /** Attach images after the JSON text of a tool result. */
 export function withImages<T>(value: T, images: readonly ToolImage[]): ToolResultWithImages<T> {
