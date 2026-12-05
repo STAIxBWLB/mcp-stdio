@@ -175,6 +175,10 @@ test("image entries name their fault and markers from another package copy are s
     badPayload: () => ({ [key]: null }),
     foreign: () => Object.freeze({ [key]: { value: 1, images: [gif] } }),
     stringKey: () => ({ "@staix/mcp-stdio.withImages.v1": { value: 1, images: [gif] } }),
+    proxy: () => new Proxy({ a: 1 }, { getOwnPropertyDescriptor: (target, property) => {
+      if (typeof property === "symbol") throw new Error("symbol probe");
+      return Reflect.getOwnPropertyDescriptor(target, property);
+    } }),
   };
   const request = [
     { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: {} } },
@@ -195,9 +199,10 @@ test("image entries name their fault and markers from another package copy are s
     failure("Pass { data, mimeType } objects to withImages"),
     failure("Pass non-empty image data to withImages"),
     failure("Pass non-empty image data to withImages"),
-    failure("Build image results with withImages"),
+    failure("Image result payload is not an object; build image results with withImages"),
     { content: [{ type: "text", text: "1" }, { type: "image", data: "Ag==", mimeType: "image/gif" }] },
     { content: [{ type: "text", text: JSON.stringify(handlers.stringKey!()) }] },
+    { content: [{ type: "text", text: '{"a":1}' }] },
   ]);
 });
 

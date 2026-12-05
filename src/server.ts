@@ -61,9 +61,16 @@ export function withImages<T>(value: T, images: readonly ToolImage[]): ToolResul
 }
 
 function imagePayload(returned: unknown): ImagePayload | undefined {
-  if (!returned || typeof returned !== "object" || !Object.hasOwn(returned, imageResultKey)) return undefined;
-  const payload = (returned as Record<symbol, unknown>)[imageResultKey];
-  if (!payload || typeof payload !== "object") throw new Error("Build image results with withImages");
+  if (!returned || typeof returned !== "object") return undefined;
+  let payload: unknown;
+  try {
+    if (!Object.hasOwn(returned, imageResultKey)) return undefined;
+    payload = (returned as Record<symbol, unknown>)[imageResultKey];
+  } catch {
+    // A proxy whose traps reject the probe is a plain value, as it was before markers had a key.
+    return undefined;
+  }
+  if (!payload || typeof payload !== "object") throw new Error("Image result payload is not an object; build image results with withImages");
   return payload as ImagePayload;
 }
 

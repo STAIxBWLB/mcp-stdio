@@ -6,7 +6,7 @@ All notable changes to `@staix/mcp-stdio` are recorded here. The format follows 
 
 ### Fixed
 
-- `withImages` rejects an image entry that is not an object or has empty data with a message that names the fault, instead of a runtime TypeError or an empty image block. A `withImages` result is recognized when the handler and `serve` load different copies of the package; it previously serialized as `{}` without images (#41).
+- `withImages` rejects an image entry that is not an object or has empty data with a message that names the fault, instead of a runtime TypeError or an empty image block. A `withImages` result is recognized when the handler and `serve` load different copies of the package, both 1.4.1 or newer; it previously serialized as `{}` without images (#41).
 
 ## [1.4.0] - 2026-12-05
 
