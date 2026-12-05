@@ -50,30 +50,19 @@ declare const imageResultBrand: unique symbol;
 export interface ToolResultWithImages<T> {
   readonly [imageResultBrand]: T;
 }
-// A registry symbol so a marker made by another copy of this package is still recognized.
-// Bump the version suffix if the payload shape ever changes.
-const imageResultKey = Symbol.for("@staix/mcp-stdio.withImages.v1");
 type ImagePayload = { value: unknown; images: readonly ToolImage[] };
+// One WeakMap per process, found through the global symbol registry, so a marker made by any
+// copy of this package (1.4.1 or newer) is recognized by every other. A WeakMap lookup never
+// touches the handler's value, so proxies and plain objects serialize exactly as before.
+// Bump the version suffix if the payload shape ever changes.
+const imageResults = ((globalThis as unknown as Record<symbol, WeakMap<object, ImagePayload> | undefined>)
+  [Symbol.for("@staix/mcp-stdio.imageResults.v1")] ??= new WeakMap());
 
 /** Attach images after the JSON text of a tool result. */
 export function withImages<T>(value: T, images: readonly ToolImage[]): ToolResultWithImages<T> {
-  // Non-enumerable, so spreading or Object.assign never copies the marker into another result.
-  const marker = Object.defineProperty({}, imageResultKey, { value: { value, images } });
-  return Object.freeze(marker) as unknown as ToolResultWithImages<T>;
-}
-
-function imagePayload(returned: unknown): ImagePayload | undefined {
-  if (!returned || typeof returned !== "object") return undefined;
-  let payload: unknown;
-  try {
-    if (!Object.hasOwn(returned, imageResultKey)) return undefined;
-    payload = (returned as Record<symbol, unknown>)[imageResultKey];
-  } catch {
-    // A proxy whose traps reject the probe is a plain value, as it was before markers had a key.
-    return undefined;
-  }
-  if (!payload || typeof payload !== "object") throw new Error("Image result payload is not an object; build image results with withImages");
-  return payload as ImagePayload;
+  const marker = Object.freeze({}) as ToolResultWithImages<T>;
+  imageResults.set(marker, { value, images });
+  return marker;
 }
 
 const imageMimeTypes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
@@ -311,7 +300,7 @@ export async function serveSession(
     let result: Record<string, unknown>, observedValue: unknown, succeeded = false;
     try {
       const returned = await handler(args as Record<string, unknown>, context);
-      const wrapped = imagePayload(returned);
+      const wrapped = returned && typeof returned === "object" ? imageResults.get(returned) : undefined;
       const value = wrapped ? wrapped.value : returned;
       const text = JSON.stringify(value);
       if (text === undefined) throw new Error("result unavailable");
