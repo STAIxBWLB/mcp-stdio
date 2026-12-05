@@ -163,6 +163,65 @@ test("image results enforce combined bytes and image validity before emission", 
   expect(observed).toEqual([value, plainValue]);
 });
 
+test("image entries name their fault and markers from another package copy are served", async () => {
+  const { serve, withImages } = await import("../src/index.ts");
+  // A query string loads a second, independent instance of the module, as a duplicated dependency would.
+  const specifier: string = "../src/server.ts?second-copy";
+  const copy = await import(specifier) as typeof import("../src/server.ts");
+  expect(copy.withImages).not.toBe(withImages);
+  const gif = { data: "Ag==", mimeType: "image/gif" };
+  let symbolProbes = 0;
+  const handlers: Record<string, () => unknown> = {
+    nullEntry: () => withImages(1, [null as never]),
+    numberEntry: () => withImages(1, [5 as never]),
+    emptyString: () => withImages(1, [{ ...gif, data: "" }]),
+    emptyBytes: () => withImages(1, [{ ...gif, data: new Uint8Array(0) }]),
+    foreign: () => copy.withImages(1, [gif]),
+    spread: () => ({ ...withImages(1, [gif]), extra: 2 }),
+    proxy: () => new Proxy({ a: 1 }, {
+      getOwnPropertyDescriptor: (target, property) => {
+        if (typeof property === "symbol") { symbolProbes++; throw new Error("symbol probe"); }
+        return Reflect.getOwnPropertyDescriptor(target, property);
+      },
+      get: (target, property, receiver) => {
+        if (typeof property === "symbol") symbolProbes++;
+        return Reflect.get(target, property, receiver);
+      },
+    }),
+  };
+  const request = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: {} } },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    ...Object.keys(handlers).map((name, index) => ({ jsonrpc: "2.0", id: index + 2, method: "tools/call", params: { name } })),
+  ].map(item => JSON.stringify(item) + "\n").join("");
+  const writes: string[] = [];
+  const output = new Writable({ write(chunk, _encoding, callback) { writes.push(chunk.toString()); callback(); } });
+  await serve({ name: "fixture", version: "1", input: Readable.from([request]), output,
+    tools: Object.keys(handlers).map(name => ({ name, description: name, inputSchema: { type: "object", additionalProperties: false } })),
+    handlers,
+    failureText: error => (error as Error).message,
+  });
+  const [, ...results] = writes.map(line => JSON.parse(line).result);
+  const failure = (text: string) => ({ isError: true, content: [{ type: "text", text }] });
+  expect(results).toEqual([
+    failure("Pass { data, mimeType } objects to withImages"),
+    failure("Pass { data, mimeType } objects to withImages"),
+    failure("Pass non-empty image data to withImages"),
+    failure("Pass non-empty image data to withImages"),
+    { content: [{ type: "text", text: "1" }, { type: "image", data: "Ag==", mimeType: "image/gif" }] },
+    { content: [{ type: "text", text: '{"extra":2}' }] },
+    { content: [{ type: "text", text: '{"a":1}' }] },
+  ]);
+  expect(symbolProbes).toBe(0);
+});
+
+test("the package imports when the global object is not extensible", () => {
+  const code = 'Object.preventExtensions(globalThis); const { withImages } = await import("./src/index.ts"); console.log(Object.isFrozen(withImages(1, [])));';
+  const run = Bun.spawnSync([process.execPath, "-e", code], { cwd: new URL("..", import.meta.url).pathname });
+  expect(run.stdout.toString().trim()).toBe("true");
+  expect(run.exitCode).toBe(0);
+});
+
 // agent-decide has no schema validator, so its original admission is unconditional.
 test("consumer schemas preserve recorded validator samples", async () => {
   const { samples, rows } = await Bun.file("test/schema-samples.json").json() as { samples: unknown[]; rows: { name: string; schema: unknown; results: boolean[]; accepted: unknown; originalAccepted: boolean }[] };

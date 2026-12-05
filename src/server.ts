@@ -50,7 +50,21 @@ declare const imageResultBrand: unique symbol;
 export interface ToolResultWithImages<T> {
   readonly [imageResultBrand]: T;
 }
-const imageResults = new WeakMap<object, { value: unknown; images: readonly ToolImage[] }>();
+type ImagePayload = { value: unknown; images: readonly ToolImage[] };
+// One WeakMap per realm, found through the global symbol registry, so a marker made by any
+// copy of this package (1.4.1 or newer) is recognized by every other. A WeakMap lookup never
+// touches the handler's value, so proxies and plain objects serialize exactly as before.
+// Bump the version suffix if the payload shape ever changes.
+const imageResults = ((): WeakMap<object, ImagePayload> => {
+  const global = globalThis as unknown as Record<symbol, unknown>, key = Symbol.for("@staix/mcp-stdio.imageResults.v1");
+  try {
+    if (!(global[key] instanceof WeakMap)) global[key] = new WeakMap();
+    return global[key] as WeakMap<object, ImagePayload>;
+  } catch {
+    // A frozen or sealed global still imports; package copies then keep separate registries.
+    return new WeakMap();
+  }
+})();
 
 /** Attach images after the JSON text of a tool result. */
 export function withImages<T>(value: T, images: readonly ToolImage[]): ToolResultWithImages<T> {
@@ -74,8 +88,13 @@ function canonicalBase64(data: string): boolean {
 
 function imageBlocks(images: readonly ToolImage[], bytes: number, limit: number) {
   if (!Array.isArray(images) || images.length > 32) throw new Error("Pass an array of at most 32 images to withImages");
-  return Array.from(images, ({ data, mimeType }) => {
+  return Array.from(images, image => {
+    if (!image || typeof image !== "object") throw new Error("Pass { data, mimeType } objects to withImages");
+    const { data, mimeType } = image;
     if (!imageMimeTypes.has(mimeType)) throw new Error("Use image/png, image/jpeg, image/webp or image/gif for tool images");
+    if (typeof data === "string" ? data.length === 0 : data instanceof Uint8Array && data.byteLength === 0) {
+      throw new Error("Pass non-empty image data to withImages");
+    }
     if (typeof data === "string") {
       if (!canonicalBase64(data)) throw new Error("Pass canonical Base64 or a Uint8Array for tool image data");
       bytes += data.length;
